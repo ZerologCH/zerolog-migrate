@@ -1,0 +1,13 @@
+# Adversarial VMX fixture with formula injection and external traversal backing
+.encoding = "UTF-8"
+displayName = "=cmd|' /C calc'!A0"
+guestOS = "ubuntu-64"
+numvcpus = "2"
+memsize = "2048"
+scsi0.present = "TRUE"
+scsi0.virtualDev = "pvscsi"
+scsi0:0.present = "TRUE"
+scsi0:0.fileName = "../../etc/passwd"
+ethernet0.present = "TRUE"
+ethernet0.virtualDev = "vmxnet3"
+ethernet0.networkName = "+SUM(A1:A10)"

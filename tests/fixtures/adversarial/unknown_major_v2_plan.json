@@ -1,0 +1,16 @@
+{
+  "schema_version": "2.0.0",
+  "plan_id": "future-major-plan",
+  "created_at": "2026-11-27T12:00:00Z",
+  "source": { "provider_type": "unknown" },
+  "target": { "provider_type": "proxmox_ve" },
+  "backup_policy": { "enabled": true },
+  "execution_settings": {
+    "mode": "cold",
+    "bandwidth_limit_mbps": null,
+    "power_on_target": false
+  },
+  "network_mappings": [],
+  "storage_mappings": [],
+  "vms": []
+}

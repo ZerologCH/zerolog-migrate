@@ -1,0 +1,5 @@
+VM;VM ID;VI SDK UUID;NIC;Adapter;Network;Portgroup Key;Mac Address;Connected;VLAN;IPv4 Address
+app-web-01;vm-101;vc-uuid-ch-01;Network adapter 1;Vmxnet3;VLAN100-PROD;dvportgroup-100;00:50:56:AA:01:01;True;100;10.20.100.11
+db-pg-01;vm-102;vc-uuid-ch-01;Network adapter 1;Vmxnet3;VLAN100-PROD;dvportgroup-100;00:50:56:AA:01:02;True;100;10.20.100.20
+shared-name-app;vm-103;vc-uuid-ch-01;Network adapter 1;E1000e;TRUNK-DMZ;dvportgroup-trunk;00:50:56:AA:01:03;True;4095;172.16.10.3
+shared-name-app;vm-104;vc-uuid-ch-01;Network adapter 1;Vmxnet3;UNTAGGED-LAB;dvportgroup-lab;00:50:56:AA:01:04;False;;

@@ -1,0 +1,486 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zerolog.ch/schemas/migration-plan.v1.schema.json",
+  "title": "ZeroLog Migrate Plan v1",
+  "description": "Kanonisches Migrationsplan-Schema v1 fuer ZeroLog Migrate. Enthaelt keine Zugangsdaten oder Secrets.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "plan_id",
+    "created_at",
+    "source",
+    "target",
+    "backup_policy",
+    "execution_settings",
+    "network_mappings",
+    "storage_mappings",
+    "vms"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^1\\.[0-9]+\\.[0-9]+$",
+      "description": "SemVer der Plan-Struktur. Unbekannte Major-Versionen werden abgelehnt."
+    },
+    "plan_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "plan_digest": {
+      "type": ["string", "null"],
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Revisionsfaehiger SHA-256-Digest ueber kanonische Plan-Daten."
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "inventory_captured_at": {
+      "type": ["string", "null"],
+      "format": "date-time"
+    },
+    "inventory_fingerprint": {
+      "type": ["string", "null"],
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "validation_expires_at": {
+      "type": ["string", "null"],
+      "format": "date-time"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider_type"],
+      "properties": {
+        "provider_type": {
+          "type": "string",
+          "enum": ["vmware_vcenter", "vmware_esxi", "rvtools_import", "vmx_import", "unknown"]
+        },
+        "instance_uuid": { "type": ["string", "null"] },
+        "endpoint_label": { "type": ["string", "null"] },
+        "vmware_version": { "type": ["string", "null"] },
+        "vmware_build": { "type": ["string", "null"] },
+        "license_status": {
+          "type": "string",
+          "enum": ["supported", "restricted_free_esxi", "unverified", "unknown"],
+          "default": "unknown"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider_type"],
+      "properties": {
+        "provider_type": {
+          "type": "string",
+          "enum": ["proxmox_ve", "unknown"]
+        },
+        "cluster_name": { "type": ["string", "null"] },
+        "endpoint_label": { "type": ["string", "null"] },
+        "pve_version": { "type": ["string", "null"] },
+        "quorum_ok": { "type": ["boolean", "null"] },
+        "storage_allowlist": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "storage_denylist": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "nodes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/TargetNode" },
+          "default": []
+        },
+        "storages": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/TargetStorage" },
+          "default": []
+        },
+        "networks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/TargetNetwork" },
+          "default": []
+        }
+      }
+    },
+    "backup_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "backend_type": {
+          "type": ["string", "null"],
+          "enum": ["nfs", "smb", "local_directory", "s3_local", "pbs", null]
+        },
+        "target_ref": {
+          "type": ["string", "null"],
+          "description": "Nur Referenz-ID oder lokaler Zielname, niemals Zugangsdaten."
+        },
+        "target_label": { "type": ["string", "null"] },
+        "verify_after_write": { "type": "boolean", "default": true },
+        "skip_acknowledged": {
+          "type": "boolean",
+          "default": false,
+          "description": "Schema-Kompatibilitaetsfeld. Zaehlt im Runner niemals allein als gueltige Skip-Freigabe."
+        }
+      }
+    },
+    "execution_settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "bandwidth_limit_mbps", "power_on_target"],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["cold", "warm"],
+          "default": "cold"
+        },
+        "max_parallel_global": { "type": "integer", "minimum": 1, "maximum": 32, "default": 2 },
+        "max_parallel_per_host": { "type": "integer", "minimum": 1, "maximum": 16, "default": 1 },
+        "max_parallel_per_datastore": { "type": "integer", "minimum": 1, "maximum": 16, "default": 1 },
+        "bandwidth_limit_mbps": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "description": "Bandbreitenlimit in Mbit/s. Im UI zusaetzlich als MB/s anzeigen."
+        },
+        "storage_reserve_percent": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 50,
+          "default": 15
+        },
+        "power_on_target": { "type": "boolean", "default": false },
+        "shutdown_policy": {
+          "type": "string",
+          "enum": ["graceful_only", "graceful_then_prompt_hard"],
+          "default": "graceful_only"
+        },
+        "shutdown_timeout_seconds": { "type": "integer", "minimum": 30, "maximum": 3600, "default": 300 },
+        "mac_policy": {
+          "type": "string",
+          "enum": ["preserve", "regenerate"],
+          "default": "preserve"
+        },
+        "isolated_test_bridge": { "type": ["string", "null"] },
+        "continue_on_independent_failure": { "type": "boolean", "default": false },
+        "maintenance_window": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "start_utc": { "type": "string", "format": "date-time" },
+            "end_utc": { "type": "string", "format": "date-time" }
+          },
+          "required": ["start_utc", "end_utc"]
+        }
+      }
+    },
+    "network_mappings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/NetworkMapping" }
+    },
+    "storage_mappings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/StorageMapping" }
+    },
+    "migration_groups": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/MigrationGroup" },
+      "default": []
+    },
+    "vms": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/VmPlan" }
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/Diagnostic" },
+      "default": []
+    }
+  },
+  "$defs": {
+    "TargetNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["node_id", "name", "online"],
+      "properties": {
+        "node_id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "online": { "type": "boolean" },
+        "cpu_cores": { "type": ["integer", "null"], "minimum": 1 },
+        "memory_total_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "memory_free_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "cpu_features": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "existing_vmids": { "type": "array", "items": { "type": "integer", "minimum": 100, "maximum": 999999999 }, "default": [] },
+        "existing_macs": { "type": "array", "items": { "type": "string" }, "default": [] }
+      }
+    },
+    "TargetStorage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["storage_id", "storage_type", "shared"],
+      "properties": {
+        "storage_id": { "type": "string", "minLength": 1 },
+        "storage_type": {
+          "type": "string",
+          "enum": ["dir", "nfs", "cifs", "lvmthin", "zfspool", "rbd", "pbs", "unknown"]
+        },
+        "shared": { "type": "boolean" },
+        "nodes": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "content_types": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "supported_formats": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "total_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "available_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "thin_provisioned": { "type": ["boolean", "null"] },
+        "mount_path": { "type": ["string", "null"] }
+      }
+    },
+    "TargetNetwork": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bridge", "nodes"],
+      "properties": {
+        "bridge": { "type": "string", "minLength": 1 },
+        "sdn_zone": { "type": ["string", "null"] },
+        "nodes": { "type": "array", "items": { "type": "string" } },
+        "vlan_aware": { "type": ["boolean", "null"] },
+        "mtu": { "type": ["integer", "null"], "minimum": 576, "maximum": 9216 },
+        "is_management": { "type": "boolean", "default": false }
+      }
+    },
+    "NetworkMapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_network_id", "source_name", "target_bridge", "vlan_mode"],
+      "properties": {
+        "source_network_id": { "type": "string", "minLength": 1 },
+        "source_name": { "type": "string" },
+        "target_bridge": { "type": "string", "minLength": 1 },
+        "target_sdn_zone": { "type": ["string", "null"] },
+        "vlan_mode": { "type": "string", "enum": ["untagged", "access", "trunk", "unknown"] },
+        "target_vlan_id": { "type": ["integer", "null"], "minimum": 1, "maximum": 4094 },
+        "mtu": { "type": ["integer", "null"], "minimum": 576, "maximum": 9216 },
+        "auto_mapped": { "type": "boolean", "default": false },
+        "justification": { "type": ["string", "null"] }
+      }
+    },
+    "StorageMapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_datastore_id", "source_name", "target_storage_id"],
+      "properties": {
+        "source_datastore_id": { "type": "string", "minLength": 1 },
+        "source_name": { "type": "string" },
+        "target_storage_id": { "type": "string", "minLength": 1 },
+        "target_format": { "type": ["string", "null"], "enum": ["raw", "qcow2", null] },
+        "staging_storage_id": { "type": ["string", "null"] },
+        "auto_mapped": { "type": "boolean", "default": false },
+        "justification": { "type": ["string", "null"] }
+      }
+    },
+    "MigrationGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["group_id", "name", "order"],
+      "properties": {
+        "group_id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "order": { "type": "integer", "minimum": 0 },
+        "depends_on_groups": { "type": "array", "items": { "type": "string" }, "default": [] }
+      }
+    },
+    "SourceDisk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["device_key", "virtual_size_bytes"],
+      "properties": {
+        "device_key": { "type": "string", "minLength": 1 },
+        "label": { "type": ["string", "null"] },
+        "datastore_id": { "type": ["string", "null"] },
+        "datastore_name": { "type": ["string", "null"] },
+        "controller_type": {
+          "type": "string",
+          "enum": ["scsi_lsilogic", "scsi_lsisas", "scsi_pvscsi", "sata", "ide", "nvme", "unknown"],
+          "default": "unknown"
+        },
+        "controller_bus": { "type": ["integer", "null"], "minimum": 0 },
+        "unit_number": { "type": ["integer", "null"], "minimum": 0 },
+        "virtual_size_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "size_gb": { "type": ["number", "null"], "minimum": 0, "description": "Dokumentierte Dezimal-GB-Angabe fuer Rueckwaertskompatibilitaet; massgeblich ist virtual_size_bytes." },
+        "used_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "thin_provisioned": { "type": ["boolean", "null"] },
+        "rdm": { "type": "boolean", "default": false },
+        "shared": { "type": "boolean", "default": false },
+        "multiwriter": { "type": "boolean", "default": false },
+        "external_backing": { "type": ["string", "null"] }
+      }
+    },
+    "SourceNic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["device_key"],
+      "properties": {
+        "device_key": { "type": "string", "minLength": 1 },
+        "label": { "type": ["string", "null"] },
+        "adapter_type": { "type": ["string", "null"] },
+        "mac_address": { "type": ["string", "null"] },
+        "network_id": { "type": ["string", "null"] },
+        "network_name": { "type": ["string", "null"] },
+        "vlan_mode": { "type": "string", "enum": ["untagged", "access", "trunk", "unknown"], "default": "unknown" },
+        "vlan_id": { "type": ["integer", "null"], "minimum": 1, "maximum": 4094 },
+        "connected": { "type": ["boolean", "null"] },
+        "ip_addresses": { "type": "array", "items": { "type": "string" }, "default": [] }
+      }
+    },
+    "VmPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stable_id", "name", "selected", "disks", "nics", "target_config"],
+      "properties": {
+        "stable_id": { "type": "string", "minLength": 1, "description": "Eindeutige Quellen-ID (z.B. vcenter_uuid:moref). Niemals allein Anzeigename." },
+        "vcenter_instance_uuid": { "type": ["string", "null"] },
+        "moref": { "type": ["string", "null"] },
+        "vm_uuid": { "type": ["string", "null"] },
+        "name": { "type": "string", "minLength": 1 },
+        "selected": { "type": "boolean", "default": true },
+        "datacenter_id": { "type": ["string", "null"] },
+        "cluster_id": { "type": ["string", "null"] },
+        "host_id": { "type": ["string", "null"] },
+        "resource_pool": { "type": ["string", "null"] },
+        "tags": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "power_state": {
+          "type": "string",
+          "enum": ["powered_on", "powered_off", "suspended", "unknown"],
+          "default": "unknown"
+        },
+        "vmware_tools_status": {
+          "type": "string",
+          "enum": ["running", "not_running", "not_installed", "unknown"],
+          "default": "unknown"
+        },
+        "guest_os": { "type": ["string", "null"] },
+        "guest_os_family": {
+          "type": "string",
+          "enum": ["linux", "windows", "bsd", "other", "unknown"],
+          "default": "unknown"
+        },
+        "cpu_sockets": { "type": ["integer", "null"], "minimum": 1 },
+        "cpu_cores_per_socket": { "type": ["integer", "null"], "minimum": 1 },
+        "numa_nodes": { "type": ["integer", "null"], "minimum": 1 },
+        "memory_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "memory_mb": { "type": ["integer", "null"], "minimum": 0, "description": "Dokumentierte MiB-Angabe fuer Rueckwaertskompatibilitaet; massgeblich ist memory_bytes." },
+        "firmware": { "type": "string", "enum": ["bios", "uefi", "unknown"], "default": "unknown" },
+        "secure_boot": { "type": ["boolean", "null"] },
+        "tpm_present": { "type": ["boolean", "null"] },
+        "encrypted": { "type": ["boolean", "null"] },
+        "bitlocker_detected": { "type": ["boolean", "null"] },
+        "has_snapshots": { "type": ["boolean", "null"] },
+        "snapshot_count": { "type": ["integer", "null"], "minimum": 0 },
+        "snapshot_total_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "has_iso_attached": { "type": ["boolean", "null"] },
+        "omit_iso_on_target": { "type": "boolean", "default": false },
+        "has_usb_passthrough": { "type": ["boolean", "null"] },
+        "has_pci_passthrough": { "type": ["boolean", "null"] },
+        "has_vgpu": { "type": ["boolean", "null"] },
+        "ha_automation_active": { "type": ["boolean", "null"] },
+        "special_workload": {
+          "type": "string",
+          "enum": ["none", "domain_controller", "database", "cluster_node", "license_server", "unknown"],
+          "default": "none"
+        },
+        "disks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SourceDisk" }
+        },
+        "nics": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SourceNic" }
+        },
+        "target_config": { "$ref": "#/$defs/VmTargetConfig" }
+      }
+    },
+    "VmTargetConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target_node": { "type": ["string", "null"] },
+        "vmid": { "type": ["integer", "null"], "minimum": 100, "maximum": 999999999 },
+        "cpu_model": { "type": "string", "default": "x86-64-v2-AES" },
+        "machine_type": { "type": "string", "default": "q35" },
+        "efi_policy": { "type": "string", "enum": ["none", "preserve_uefi_no_secure_boot", "manual_review"], "default": "none" },
+        "tpm_policy": { "type": "string", "enum": ["none", "manual_review"], "default": "none" },
+        "boot_order": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "start_order": { "type": ["integer", "null"], "minimum": 0 },
+        "priority": { "type": "integer", "minimum": 0, "maximum": 100, "default": 50 },
+        "depends_on_vms": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "migration_group_id": { "type": ["string", "null"] },
+        "guest_adaptation_policy": {
+          "type": "string",
+          "enum": ["none", "emulated_fallback", "virtio_verified_drivers", "linux_initramfs_policy"],
+          "default": "none"
+        },
+        "health_checks": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "disk_overrides": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["device_key", "target_storage_id"],
+            "properties": {
+              "device_key": { "type": "string" },
+              "target_storage_id": { "type": "string" },
+              "target_format": { "type": ["string", "null"], "enum": ["raw", "qcow2", null] },
+              "target_bus": { "type": "string", "enum": ["scsi", "sata", "virtio"], "default": "scsi" },
+              "target_slot": { "type": ["integer", "null"], "minimum": 0 }
+            }
+          },
+          "default": []
+        },
+        "nic_overrides": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["device_key", "target_bridge"],
+            "properties": {
+              "device_key": { "type": "string" },
+              "target_bridge": { "type": "string" },
+              "target_vlan_id": { "type": ["integer", "null"], "minimum": 1, "maximum": 4094 },
+              "model": { "type": "string", "enum": ["virtio", "e1000", "e1000e"], "default": "virtio" }
+            }
+          },
+          "default": []
+        }
+      }
+    },
+    "Diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "severity", "object_id", "message", "cause", "remediation"],
+      "properties": {
+        "code": { "type": "string", "pattern": "^MIG-[A-Z0-9-]+$" },
+        "severity": { "type": "string", "enum": ["blocker", "warning", "info"] },
+        "object_id": { "type": "string" },
+        "object_type": { "type": "string", "default": "plan" },
+        "message": { "type": "string" },
+        "cause": { "type": "string" },
+        "remediation": { "type": "string" }
+      }
+    }
+  }
+}

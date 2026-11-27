@@ -1,0 +1,6 @@
+VM;VM ID;VI SDK UUID;Disk;Disk Key;Capacity MiB;In Use MiB;Thin;Raw;Sharing mode;Controller;Unit #;Path
+app-web-01;vm-101;vc-uuid-ch-01;Hard disk 1;2000;81920;32768;True;False;sharingNone;VMware Paravirtual SCSI;0;[DS-PROD-NVME] app-web-01/app-web-01.vmdk
+db-pg-01;vm-102;vc-uuid-ch-01;Hard disk 1;2000;61440;20480;True;False;sharingNone;VMware Paravirtual SCSI;0;[DS-PROD-NVME] db-pg-01/db-pg-01.vmdk
+db-pg-01;vm-102;vc-uuid-ch-01;Hard disk 2;2001;409600;245760;False;False;sharingNone;VMware Paravirtual SCSI;1;[DS-PROD-NFS] db-pg-01/db-pg-01_1.vmdk
+shared-name-app;vm-103;vc-uuid-ch-01;Hard disk 1;2000;51200;25600;True;False;sharingNone;LSI Logic SAS;0;[DS-PROD-NFS] shared-a/disk.vmdk
+shared-name-app;vm-104;vc-uuid-ch-01;Hard disk 1;2000;102400;61440;False;True;sharingMultiWriter;LSI Logic SAS;0;[DS-PROD-NFS] shared-b/disk.vmdk

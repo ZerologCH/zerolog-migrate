@@ -1,0 +1,40 @@
+{
+  "schema_version": "0.9.0",
+  "source": {
+    "provider_type": "rvtools_import",
+    "endpoint_label": "legacy-vcenter.example.local"
+  },
+  "target": {
+    "provider_type": "proxmox_ve",
+    "cluster_name": "pve-legacy-target"
+  },
+  "vms": [
+    {
+      "id": "vc-old:vm-42",
+      "name": "legacy-app-01",
+      "memory_mb": 4096,
+      "cpu_sockets": 1,
+      "cpu_cores_per_socket": 2,
+      "firmware": "bios",
+      "guest_os": "Ubuntu Linux (64-bit)",
+      "guest_os_family": "linux",
+      "disks": [
+        {
+          "label": "Hard disk 1",
+          "datastore_id": "ds-old",
+          "datastore_name": "DS-OLD",
+          "size_gb": 50.0
+        }
+      ],
+      "nics": [
+        {
+          "device_key": "ethernet0",
+          "network_id": "net-old",
+          "network_name": "VLAN10",
+          "vlan_mode": "access",
+          "vlan_id": 10
+        }
+      ]
+    }
+  ]
+}

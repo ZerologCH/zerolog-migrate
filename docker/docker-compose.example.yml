@@ -1,0 +1,59 @@
+# Unprivilegierte Docker-Compose-Vorlage fuer den lokalen ZeroLog Migrate Runner.
+#
+# Verwendung:
+#   cp docker/docker-compose.example.yml docker-compose.yml
+#   docker compose up -d
+#
+# Sicherheitshinweise:
+# - Bindung auf dem Host ausschliesslich an 127.0.0.1:8080 (kein offener LAN-Port).
+# - Keine Zugangsdaten (vCenter/ESXi/PVE/Backup) in dieser Datei oder in Umgebungsvariablen ablegen.
+# - Das Bootstrap-Token wird beim Start im geschuetzten /data-Volume mit Modus 0600 erzeugt.
+# - Der Backup-Mount (/backup) erfordert Schreibrechte auf einem explizit freigegebenen Ziel.
+#   Gesperrte Storages muessen explizit ueber MIGRATE_STORAGE_DENYLIST ausgeschlossen werden.
+
+services:
+  migrate-runner:
+    image: zerolog/migrate-runner:0.1.0
+    # Fuer lokalen Build aus diesem Repository statt Registry-Image:
+    # build:
+    #   context: ..
+    #   dockerfile: docker/Dockerfile
+    container_name: zerolog-migrate-runner
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      MIGRATE_BIND: "0.0.0.0:8080"
+      MIGRATE_DATA_DIR: "/data"
+      MIGRATE_STAGING_DIR: "/staging"
+      MIGRATE_BACKUP_DIR: "/backup"
+      # Explizite Storage-Steuerung (Beispiele anpassen):
+      # MIGRATE_STORAGE_ALLOWLIST: "pve-lab-zfs,pve-lab-nfs"
+      MIGRATE_STORAGE_DENYLIST: "restricted-storage"
+      RUST_LOG: "info"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    volumes:
+      # Persistentes SQLite-WAL-Journal, Bootstrap-Token (0600) und Audit-Logs
+      - migrate-data:/data:rw
+      # Kontrolliertes Arbeitsverzeichnis fuer Disk-Exports (.partial) und qemu-img-Konvertierungen.
+      # Muss mindestens die Groesse der groessten gleichzeitig migrierten VM-Disks plus Reserve fassen.
+      - migrate-staging:/staging:rw
+      # Backup-Zielverzeichnis (Lese- und Schreibzugriff erforderlich fuer Archive, Manifeste und Restore-Pruefung).
+      # Produktiv typischerweise als Host-Bind-Mount auf ein dediziertes NFS/SMB- oder lokales Backup-Verzeichnis:
+      # - /mnt/migrate-backup:/backup:rw
+      - migrate-backup:/backup:rw
+      # Zukuenftige Option ab M5 (separat freizugeben; VDDK wird nicht gebuendelt):
+      # Vom Betreiber separat lizenzierte und lokal bereitgestellte VDDK-Bibliotheken nur read-only einbinden:
+      # - /opt/vmware-vix-disklib:/opt/vddk:ro
+
+volumes:
+  migrate-data:
+  migrate-staging:
+  migrate-backup:

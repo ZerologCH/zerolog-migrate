@@ -1,0 +1,3 @@
+VM;VM ID;VI SDK UUID;Name;Size MiB (total)
+shared-name-app;vm-103;vc-uuid-ch-01;pre-patch-snap;8192
+shared-name-app;vm-103;vc-uuid-ch-01;hotfix-snap;4096
