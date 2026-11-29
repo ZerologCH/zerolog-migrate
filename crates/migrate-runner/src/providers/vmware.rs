@@ -50,6 +50,7 @@ pub struct VmwareClient {
 struct ServiceContentRefs {
     session_manager: String,
     property_collector: String,
+    view_manager: String,
     root_folder: String,
     about_version: Option<String>,
     about_build: Option<String>,
@@ -61,6 +62,7 @@ impl Default for ServiceContentRefs {
         Self {
             session_manager: "SessionManager".to_string(),
             property_collector: "propertyCollector".to_string(),
+            view_manager: "ViewManager".to_string(),
             root_folder: "group-d1".to_string(),
             about_version: None,
             about_build: None,
@@ -235,12 +237,16 @@ impl SourceInventory for VmwareClient {
         if let Some(v) = extract_xml_tag_text(&sc_xml, "propertyCollector") {
             refs.property_collector = v;
         }
+        if let Some(v) = extract_xml_tag_text(&sc_xml, "viewManager") {
+            refs.view_manager = v;
+        }
         if let Some(v) = extract_xml_tag_text(&sc_xml, "rootFolder") {
             refs.root_folder = v;
         }
         refs.about_version = extract_xml_tag_text(&sc_xml, "version");
         refs.about_build = extract_xml_tag_text(&sc_xml, "build");
-        refs.instance_uuid = extract_xml_tag_text(&sc_xml, "instanceUuid");
+        refs.instance_uuid =
+            extract_xml_tag_text(&sc_xml, "instanceUuid").filter(|s| !s.trim().is_empty());
 
         let session_manager = refs.session_manager.clone();
         *self
@@ -300,41 +306,93 @@ impl SourceInventory for VmwareClient {
             .expect("service_instance lock")
             .clone();
 
+        // 1. ContainerView ueber alle VirtualMachine-Objekte ab rootFolder erstellen
+        let view_body = format!(
+            r#"<CreateContainerView xmlns="urn:vim25">
+  <_this type="ViewManager">{}</_this>
+  <container type="Folder">{}</container>
+  <type>VirtualMachine</type>
+  <recursive>true</recursive>
+</CreateContainerView>"#,
+            xml_escape(&sc.view_manager),
+            xml_escape(&sc.root_folder)
+        );
+        let view_xml = self.soap_call(&view_body, false).await?;
+        let view_id = extract_xml_tag_text(&view_xml, "returnval").ok_or_else(|| {
+            RunnerError::Provider(
+                "CreateContainerView lieferte keine gueltige View-Referenz.".to_string(),
+            )
+        })?;
+
         let body = format!(
             r#"<RetrievePropertiesEx xmlns="urn:vim25">
   <_this type="PropertyCollector">{}</_this>
   <specSet>
-    <propSet><type>VirtualMachine</type><pathSet>name</pathSet><pathSet>config.instanceUuid</pathSet><pathSet>runtime.powerState</pathSet><pathSet>summary.guest.toolsRunningStatus</pathSet><pathSet>config.hardware.memoryMB</pathSet><pathSet>config.hardware.numCPU</pathSet><pathSet>config.firmware</pathSet><pathSet>config.guestFullName</pathSet></propSet>
-    <objectSet><obj type="Folder">{}</obj></objectSet>
+    <propSet>
+      <type>VirtualMachine</type>
+      <pathSet>name</pathSet>
+      <pathSet>config.instanceUuid</pathSet>
+      <pathSet>runtime.powerState</pathSet>
+      <pathSet>summary.guest.toolsRunningStatus</pathSet>
+      <pathSet>config.hardware.memoryMB</pathSet>
+      <pathSet>config.hardware.numCPU</pathSet>
+      <pathSet>config.hardware.numCoresPerSocket</pathSet>
+      <pathSet>config.firmware</pathSet>
+      <pathSet>config.guestFullName</pathSet>
+      <pathSet>config.hardware.device</pathSet>
+    </propSet>
+    <objectSet>
+      <obj type="ContainerView">{}</obj>
+      <skip>true</skip>
+      <selectSet xsi:type="TraversalSpec" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+        <name>traverseEntities</name>
+        <type>ContainerView</type>
+        <path>view</path>
+        <skip>false</skip>
+      </selectSet>
+    </objectSet>
   </specSet>
   <options><maxObjects>100</maxObjects></options>
 </RetrievePropertiesEx>"#,
             xml_escape(&sc.property_collector),
-            xml_escape(&sc.root_folder)
+            xml_escape(&view_id)
         );
 
         let mut all_vms = Vec::new();
-        let mut response_xml = self.soap_call(&body, false).await?;
+        let retrieve_result: Result<(), RunnerError> = async {
+            let mut response_xml = self.soap_call(&body, false).await?;
 
-        loop {
-            let mut page_vms = parse_vmware_vm_objects(&response_xml, sc.instance_uuid.as_deref());
-            all_vms.append(&mut page_vms);
+            loop {
+                let mut page_vms =
+                    parse_vmware_vm_objects(&response_xml, sc.instance_uuid.as_deref());
+                all_vms.append(&mut page_vms);
 
-            if let Some(token) = extract_xml_tag_text(&response_xml, "token") {
-                if token.trim().is_empty() {
+                if let Some(token) = extract_xml_tag_text(&response_xml, "token") {
+                    if token.trim().is_empty() {
+                        break;
+                    }
+                    let cont_body = format!(
+                        r#"<ContinueRetrievePropertiesEx xmlns="urn:vim25"><_this type="PropertyCollector">{}</_this><token>{}</token></ContinueRetrievePropertiesEx>"#,
+                        xml_escape(&sc.property_collector),
+                        xml_escape(&token)
+                    );
+                    response_xml = self.soap_call(&cont_body, false).await?;
+                } else {
                     break;
                 }
-                let cont_body = format!(
-                    r#"<ContinueRetrievePropertiesEx xmlns="urn:vim25"><_this type="PropertyCollector">{}</_this><token>{}</token></ContinueRetrievePropertiesEx>"#,
-                    xml_escape(&sc.property_collector),
-                    xml_escape(&token)
-                );
-                response_xml = self.soap_call(&cont_body, false).await?;
-            } else {
-                break;
             }
+            Ok(())
         }
+        .await;
 
+        // ContainerView immer sauber aufraeumen
+        let destroy_body = format!(
+            r#"<DestroyView xmlns="urn:vim25"><_this type="ContainerView">{}</_this></DestroyView>"#,
+            xml_escape(&view_id)
+        );
+        let _ = self.soap_call(&destroy_body, false).await;
+
+        retrieve_result?;
         Ok(all_vms)
     }
 
@@ -462,8 +520,8 @@ impl SourceExport for VmwareClient {
             .expect("service_instance lock")
             .clone();
 
-        // Polling bis HttpNfcLease `state == ready`
-        for _attempt in 0..30 {
+        // Polling bis HttpNfcLease `state == ready` (bis zu 30s fuer reales ESXi/vCenter)
+        for _attempt in 0..60 {
             let poll_body = format!(
                 r#"<RetrievePropertiesEx xmlns="urn:vim25">
   <_this type="PropertyCollector">{}</_this>
@@ -486,7 +544,19 @@ impl SourceExport for VmwareClient {
                     // Host-Platzhalter `*` in ESXi/vCenter Device-URLs durch bekannten SDK-Host ersetzen
                     if d.url.contains("://*") {
                         if let Some(sdk_host) = self.sdk_url.host_str() {
-                            d.url = d.url.replacen("://*", &format!("://{sdk_host}"), 1);
+                            if let Some(port) = self.sdk_url.port() {
+                                if d.url.contains("://*/") {
+                                    d.url = d.url.replacen(
+                                        "://*/",
+                                        &format!("://{sdk_host}:{port}/"),
+                                        1,
+                                    );
+                                } else {
+                                    d.url = d.url.replacen("://*", &format!("://{sdk_host}"), 1);
+                                }
+                            } else {
+                                d.url = d.url.replacen("://*", &format!("://{sdk_host}"), 1);
+                            }
                         }
                     }
                     // STRIKTE SSRF-Pruefung fuer jede gelieferte Device-URL!
@@ -509,7 +579,7 @@ impl SourceExport for VmwareClient {
                     "HttpNfcLease '{lease_id}' meldete Fehlerstatus."
                 )));
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
         }
 
         Err(RunnerError::coded(
@@ -749,6 +819,7 @@ fn parse_nfc_device_urls(xml: &str) -> Vec<ExportDiskDescriptor> {
     let mut url = String::new();
     let mut target_id = String::new();
     let mut file_size: Option<u64> = None;
+    let mut is_disk: Option<bool> = None;
     let mut disks = Vec::new();
 
     loop {
@@ -761,6 +832,7 @@ fn parse_nfc_device_urls(xml: &str) -> Vec<ExportDiskDescriptor> {
                     url.clear();
                     target_id.clear();
                     file_size = None;
+                    is_disk = None;
                 } else if in_device_url {
                     current_tag = name;
                 }
@@ -773,6 +845,7 @@ fn parse_nfc_device_urls(xml: &str) -> Vec<ExportDiskDescriptor> {
                         "url" => url = val.to_string(),
                         "targetId" => target_id = val.to_string(),
                         "fileSize" => file_size = val.parse::<u64>().ok(),
+                        "disk" => is_disk = Some(val.eq_ignore_ascii_case("true")),
                         _ => {}
                     }
                 }
@@ -781,10 +854,24 @@ fn parse_nfc_device_urls(xml: &str) -> Vec<ExportDiskDescriptor> {
                 let name = local_name(e.name().as_ref());
                 if name == "deviceUrl" && in_device_url {
                     in_device_url = false;
-                    if !url.is_empty() {
+                    let url_lower = url.to_ascii_lowercase();
+                    let target_lower = target_id.to_ascii_lowercase();
+                    let include_as_disk = match is_disk {
+                        Some(true) => true,
+                        Some(false) => false,
+                        None => {
+                            !url_lower.ends_with(".nvram")
+                                && !url_lower.ends_with(".iso")
+                                && !target_lower.ends_with(".nvram")
+                                && !target_lower.ends_with(".iso")
+                        }
+                    };
+                    if !url.is_empty() && include_as_disk {
                         let idx = disks.len();
                         let file_name = if !target_id.is_empty() {
                             target_id.clone()
+                        } else if let Some(seg) = url.rsplit('/').next().filter(|s| !s.is_empty()) {
+                            seg.to_string()
                         } else {
                             format!("disk-{idx}.vmdk")
                         };
@@ -811,10 +898,37 @@ fn parse_nfc_device_urls(xml: &str) -> Vec<ExportDiskDescriptor> {
     disks
 }
 
+fn extract_xsi_type(e: &quick_xml::events::BytesStart<'_>) -> Option<String> {
+    for attr in e.attributes().flatten() {
+        let key = local_name(attr.key.as_ref());
+        if key == "type" {
+            if let Ok(val) = attr.unescape_value() {
+                let t = val.rsplit(':').next().unwrap_or(val.as_ref());
+                return Some(t.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_datastore_from_vmdk_path(file_name: &str) -> Option<String> {
+    let trimmed = file_name.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            let ds = rest[..end].trim();
+            if !ds.is_empty() {
+                return Some(ds.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn parse_vmware_vm_objects(xml: &str, instance_uuid: Option<&str>) -> Vec<VmPlan> {
     let mut reader = Reader::from_str(xml);
     let mut buf = Vec::new();
     let mut in_obj = false;
+    let mut prop_depth: usize = 0;
     let mut current_tag = String::new();
     let mut prop_name = String::new();
 
@@ -825,8 +939,27 @@ fn parse_vmware_vm_objects(xml: &str, instance_uuid: Option<&str>) -> Vec<VmPlan
     let mut tools_status = VmwareToolsStatus::Unknown;
     let mut memory_mb: Option<u64> = None;
     let mut num_cpu: Option<u32> = None;
+    let mut num_cores_per_socket: Option<u32> = None;
     let mut firmware = FirmwareType::Unknown;
     let mut guest_os: Option<String> = None;
+
+    // Hardware-Device-Parsing (VirtualDisk & VirtualEthernetCard)
+    let mut has_hardware_devices = false;
+    let mut parsed_disks: Vec<SourceDisk> = Vec::new();
+    let mut parsed_nics: Vec<SourceNic> = Vec::new();
+    let mut in_device_depth: Option<usize> = None;
+    let mut dev_xsi_type = String::new();
+    let mut dev_key = String::new();
+    let mut dev_label = String::new();
+    let mut dev_unit_number: Option<u32> = None;
+    let mut dev_capacity_bytes: Option<u64> = None;
+    let mut dev_capacity_kb: Option<u64> = None;
+    let mut dev_file_name = String::new();
+    let mut dev_thin: Option<bool> = None;
+    let mut dev_mac = String::new();
+    let mut dev_net_name = String::new();
+    let mut dev_connected: Option<bool> = None;
+    let mut has_iso_attached: Option<bool> = None;
 
     let mut vms = Vec::new();
 
@@ -836,6 +969,8 @@ fn parse_vmware_vm_objects(xml: &str, instance_uuid: Option<&str>) -> Vec<VmPlan
                 let name = local_name(e.name().as_ref());
                 if name == "objects" {
                     in_obj = true;
+                    prop_depth = 0;
+                    prop_name.clear();
                     moref.clear();
                     vm_name.clear();
                     vm_uuid = None;
@@ -843,44 +978,89 @@ fn parse_vmware_vm_objects(xml: &str, instance_uuid: Option<&str>) -> Vec<VmPlan
                     tools_status = VmwareToolsStatus::Unknown;
                     memory_mb = None;
                     num_cpu = None;
+                    num_cores_per_socket = None;
                     firmware = FirmwareType::Unknown;
                     guest_os = None;
+                    has_hardware_devices = false;
+                    parsed_disks.clear();
+                    parsed_nics.clear();
+                    in_device_depth = None;
+                    has_iso_attached = None;
                 } else if in_obj {
+                    prop_depth += 1;
+                    if prop_name == "config.hardware.device" && name == "VirtualDevice" {
+                        has_hardware_devices = true;
+                        in_device_depth = Some(prop_depth);
+                        dev_xsi_type = extract_xsi_type(&e).unwrap_or_default();
+                        dev_key.clear();
+                        dev_label.clear();
+                        dev_unit_number = None;
+                        dev_capacity_bytes = None;
+                        dev_capacity_kb = None;
+                        dev_file_name.clear();
+                        dev_thin = None;
+                        dev_mac.clear();
+                        dev_net_name.clear();
+                        dev_connected = None;
+                    }
                     current_tag = name;
                 }
             }
             Ok(Event::Text(e)) if in_obj => {
                 if let Ok(t) = e.unescape() {
                     let val = t.trim();
-                    match current_tag.as_str() {
-                        "obj" => moref = val.to_string(),
-                        "name" => prop_name = val.to_string(),
-                        "val" => match prop_name.as_str() {
-                            "name" => vm_name = val.to_string(),
-                            "config.instanceUuid" => vm_uuid = Some(val.to_string()),
-                            "runtime.powerState" => power_state = parse_power_state(val),
-                            "summary.guest.toolsRunningStatus" => {
-                                tools_status = match val {
-                                    "guestToolsRunning" => VmwareToolsStatus::Running,
-                                    "guestToolsNotRunning" => VmwareToolsStatus::NotRunning,
-                                    _ => VmwareToolsStatus::Unknown,
-                                }
-                            }
-                            "config.hardware.memoryMB" => memory_mb = val.parse().ok(),
-                            "config.hardware.numCPU" => num_cpu = val.parse().ok(),
-                            "config.firmware" => {
-                                firmware = if val.eq_ignore_ascii_case("efi") {
-                                    FirmwareType::Uefi
-                                } else if val.eq_ignore_ascii_case("bios") {
-                                    FirmwareType::Bios
-                                } else {
-                                    FirmwareType::Unknown
-                                }
-                            }
-                            "config.guestFullName" => guest_os = Some(val.to_string()),
+                    if val.is_empty() {
+                        buf.clear();
+                        continue;
+                    }
+                    if in_device_depth.is_some() {
+                        match current_tag.as_str() {
+                            "key" if dev_key.is_empty() => dev_key = val.to_string(),
+                            "label" if dev_label.is_empty() => dev_label = val.to_string(),
+                            "unitNumber" => dev_unit_number = val.parse().ok(),
+                            "capacityInBytes" => dev_capacity_bytes = val.parse().ok(),
+                            "capacityInKB" => dev_capacity_kb = val.parse().ok(),
+                            "fileName" => dev_file_name = val.to_string(),
+                            "thinProvisioned" => dev_thin = Some(val.eq_ignore_ascii_case("true")),
+                            "macAddress" => dev_mac = val.to_string(),
+                            "deviceName" => dev_net_name = val.to_string(),
+                            "connected" => dev_connected = Some(val.eq_ignore_ascii_case("true")),
                             _ => {}
-                        },
-                        _ => {}
+                        }
+                    } else {
+                        match current_tag.as_str() {
+                            "obj" if prop_depth == 1 => moref = val.to_string(),
+                            "name" if prop_depth == 2 => prop_name = val.to_string(),
+                            "val" if prop_depth == 2 => match prop_name.as_str() {
+                                "name" => vm_name = val.to_string(),
+                                "config.instanceUuid" => vm_uuid = Some(val.to_string()),
+                                "runtime.powerState" => power_state = parse_power_state(val),
+                                "summary.guest.toolsRunningStatus" | "guest.toolsRunningStatus" => {
+                                    tools_status = match val {
+                                        "guestToolsRunning" => VmwareToolsStatus::Running,
+                                        "guestToolsNotRunning" => VmwareToolsStatus::NotRunning,
+                                        _ => VmwareToolsStatus::Unknown,
+                                    }
+                                }
+                                "config.hardware.memoryMB" => memory_mb = val.parse().ok(),
+                                "config.hardware.numCPU" => num_cpu = val.parse().ok(),
+                                "config.hardware.numCoresPerSocket" => {
+                                    num_cores_per_socket = val.parse().ok()
+                                }
+                                "config.firmware" => {
+                                    firmware = if val.eq_ignore_ascii_case("efi") {
+                                        FirmwareType::Uefi
+                                    } else if val.eq_ignore_ascii_case("bios") {
+                                        FirmwareType::Bios
+                                    } else {
+                                        FirmwareType::Unknown
+                                    }
+                                }
+                                "config.guestFullName" => guest_os = Some(val.to_string()),
+                                _ => {}
+                            },
+                            _ => {}
+                        }
                     }
                 }
             }
@@ -897,6 +1077,53 @@ fn parse_vmware_vm_objects(xml: &str, instance_uuid: Option<&str>) -> Vec<VmPlan
                             .as_deref()
                             .map(infer_os_family)
                             .unwrap_or(GuestOsFamily::Unknown);
+                        let (cpu_sockets, cores_per_sock) = match (num_cpu, num_cores_per_socket) {
+                            (Some(total), Some(cps)) if cps > 0 && total >= cps => {
+                                (Some((total / cps).max(1)), Some(cps))
+                            }
+                            (Some(total), _) => (Some(1), Some(total.max(1))),
+                            _ => (Some(1), None),
+                        };
+
+                        let disks = if has_hardware_devices {
+                            parsed_disks.clone()
+                        } else {
+                            vec![SourceDisk {
+                                device_key: "scsi0:0".to_string(),
+                                label: Some("Hard disk 1".to_string()),
+                                datastore_id: None,
+                                datastore_name: None,
+                                controller_type: DiskControllerType::Unknown,
+                                controller_bus: Some(0),
+                                unit_number: Some(0),
+                                virtual_size_bytes: None,
+                                size_gb: None,
+                                used_bytes: None,
+                                thin_provisioned: None,
+                                rdm: false,
+                                shared: false,
+                                multiwriter: false,
+                                external_backing: None,
+                            }]
+                        };
+
+                        let nics = if has_hardware_devices {
+                            parsed_nics.clone()
+                        } else {
+                            vec![SourceNic {
+                                device_key: "ethernet0".to_string(),
+                                label: Some("Network adapter 1".to_string()),
+                                adapter_type: None,
+                                mac_address: None,
+                                network_id: None,
+                                network_name: None,
+                                vlan_mode: VlanMode::Unknown,
+                                vlan_id: None,
+                                connected: None,
+                                ip_addresses: Vec::new(),
+                            }]
+                        };
+
                         vms.push(VmPlan {
                             stable_id,
                             vcenter_instance_uuid: instance_uuid.map(String::from),
@@ -917,8 +1144,8 @@ fn parse_vmware_vm_objects(xml: &str, instance_uuid: Option<&str>) -> Vec<VmPlan
                             vmware_tools_status: tools_status,
                             guest_os: guest_os.clone(),
                             guest_os_family: os_family,
-                            cpu_sockets: Some(1),
-                            cpu_cores_per_socket: num_cpu,
+                            cpu_sockets,
+                            cpu_cores_per_socket: cores_per_sock,
                             numa_nodes: None,
                             memory_bytes: memory_mb.map(|mb| mb.saturating_mul(1024 * 1024)),
                             memory_mb,
@@ -930,44 +1157,99 @@ fn parse_vmware_vm_objects(xml: &str, instance_uuid: Option<&str>) -> Vec<VmPlan
                             has_snapshots: None,
                             snapshot_count: None,
                             snapshot_total_bytes: None,
-                            has_iso_attached: None,
+                            has_iso_attached,
                             omit_iso_on_target: false,
                             has_usb_passthrough: None,
                             has_pci_passthrough: None,
                             has_vgpu: None,
                             ha_automation_active: None,
                             special_workload: Default::default(),
-                            disks: vec![SourceDisk {
-                                device_key: "scsi0:0".to_string(),
-                                label: Some("Hard disk 1".to_string()),
-                                datastore_id: None,
-                                datastore_name: None,
+                            disks,
+                            nics,
+                            target_config: VmTargetConfig::default(),
+                        });
+                    }
+                } else if in_obj {
+                    if in_device_depth == Some(prop_depth) && name == "VirtualDevice" {
+                        in_device_depth = None;
+                        if dev_xsi_type == "VirtualDisk" {
+                            let bytes = dev_capacity_bytes
+                                .or_else(|| dev_capacity_kb.map(|kb| kb.saturating_mul(1024)));
+                            let ds = extract_datastore_from_vmdk_path(&dev_file_name);
+                            let idx = parsed_disks.len();
+                            parsed_disks.push(SourceDisk {
+                                device_key: if dev_key.is_empty() {
+                                    format!("disk-{idx}")
+                                } else {
+                                    dev_key.clone()
+                                },
+                                label: if dev_label.is_empty() {
+                                    None
+                                } else {
+                                    Some(dev_label.clone())
+                                },
+                                datastore_id: ds.clone(),
+                                datastore_name: ds,
                                 controller_type: DiskControllerType::Unknown,
                                 controller_bus: Some(0),
-                                unit_number: Some(0),
-                                virtual_size_bytes: None,
-                                size_gb: None,
+                                unit_number: dev_unit_number,
+                                virtual_size_bytes: bytes,
+                                size_gb: bytes.map(|b| (b as f64) / (1024.0 * 1024.0 * 1024.0)),
                                 used_bytes: None,
-                                thin_provisioned: None,
+                                thin_provisioned: dev_thin,
                                 rdm: false,
                                 shared: false,
                                 multiwriter: false,
                                 external_backing: None,
-                            }],
-                            nics: vec![SourceNic {
-                                device_key: "ethernet0".to_string(),
-                                label: Some("Network adapter 1".to_string()),
-                                adapter_type: None,
-                                mac_address: None,
-                                network_id: None,
-                                network_name: None,
+                            });
+                        } else if dev_xsi_type.contains("Vmxnet")
+                            || dev_xsi_type.contains("E1000")
+                            || dev_xsi_type.contains("PCNet")
+                            || dev_xsi_type.contains("EthernetCard")
+                        {
+                            let idx = parsed_nics.len();
+                            parsed_nics.push(SourceNic {
+                                device_key: if dev_key.is_empty() {
+                                    format!("ethernet{idx}")
+                                } else {
+                                    dev_key.clone()
+                                },
+                                label: if dev_label.is_empty() {
+                                    None
+                                } else {
+                                    Some(dev_label.clone())
+                                },
+                                adapter_type: Some(dev_xsi_type.clone()),
+                                mac_address: if dev_mac.is_empty() {
+                                    None
+                                } else {
+                                    Some(dev_mac.clone())
+                                },
+                                network_id: if dev_net_name.is_empty() {
+                                    None
+                                } else {
+                                    Some(dev_net_name.clone())
+                                },
+                                network_name: if dev_net_name.is_empty() {
+                                    None
+                                } else {
+                                    Some(dev_net_name.clone())
+                                },
                                 vlan_mode: VlanMode::Unknown,
                                 vlan_id: None,
-                                connected: None,
+                                connected: dev_connected,
                                 ip_addresses: Vec::new(),
-                            }],
-                            target_config: VmTargetConfig::default(),
-                        });
+                            });
+                        } else if dev_xsi_type == "VirtualCdrom"
+                            && dev_file_name.to_ascii_lowercase().ends_with(".iso")
+                            && dev_connected == Some(true)
+                        {
+                            has_iso_attached = Some(true);
+                        }
+                    }
+                    prop_depth = prop_depth.saturating_sub(1);
+                    if prop_depth == 0 {
+                        prop_name.clear();
                     }
                 }
                 current_tag.clear();

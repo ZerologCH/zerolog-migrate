@@ -1,6 +1,6 @@
 # Test- und Verifikationsmatrix
 
-Stand: 2026-11-28
+Stand: 2026-11-29
 
 Statuswerte: `PASS` (automatisiert nachgewiesen), `PENDING` (noch in Umsetzung), `UNVERIFIED` (erfordert externe Lab-Ressource oder Daemon).
 
@@ -18,5 +18,6 @@ Statuswerte: `PASS` (automatisiert nachgewiesen), `PENDING` (noch in Umsetzung),
 | Frontend & Privacy E2E | Offline-Planer (`dist-offline`), Runner-UI (`dist-runner`), Typecheck, Copy-Lint, Vitest, Playwright Zero-Network/Zero-CSP-Audit | PASS (10/10 + E2E) | `cd web && npm run typecheck && npm run lint && npm test && npm run build:offline && npm run build:runner && npm run test:e2e` |
 | ZeroLog `/migrate` Route | Statische Auslieferung, 308-Redirect, strikte CSP ohne `unsafe-inline`/`unsafe-eval`, echtes 404 | PASS (10/10) | `node --check server/index.js && node --check server/migrate-route.js && node test/migrate-route.mjs` |
 | Lab-Harness Sicherheits-Guards | Abbruch ohne Freigabe sowie bei gesperrtem Storage (`LAB_DENIED_STORAGE_IDS`) in Target-Storage oder Allowlist | PASS | `bash -n tests/lab/run-lab-acceptance.sh` + Negativ-Tests |
-| Real ESXi/vCenter <-> PVE Lab | Echte Linux-/Windows-VMs, Directory/NFS/LVM-thin/ZFS/Ceph, PBS, `virt-v2v` | UNVERIFIED | `tests/lab/run-lab-acceptance.sh` (erfordert freigegebenes Lab, siehe `BLOCKERS.md`) |
-| Docker Image Build | Reproduzierbarer Multi-Stage-Build, Non-Root | UNVERIFIED | `docker/Dockerfile` (kein Docker-Daemon in Build-Umgebung, siehe `BLOCKERS.md`) |
+| Real ESXi 8.0 U3 <-> PVE 9.3 Lab (Linux, LVM-thin) | Isolierte Cold-Migration, TLS-Pinning, Backup-Verify/Dual-Restore, Phased-Rollback, Live-Runner-API, VirtIO-Boot, Quell-VM unveraendert | PASS | `tests/lab/run-lab-acceptance.sh` (`B-001` geloest; vCenter/PVE-8.x/NFS/ZFS/Ceph/Windows/`virt-v2v` separat `UNVERIFIED`) |
+| Docker Image Build & Container Smoke | Reproduzierbarer Multi-Stage-Build (`node:24-slim` -> `rust:1-bookworm` -> `debian:bookworm-slim`), Non-Root UID `10001`, `0600`-Bootstrap, Healthcheck, Session/API/Web-UI | PASS | `docker build -f docker/Dockerfile` + Container-Smoke (`B-003` geloest) |
+| Windows-Guest-Konvertierung (`virt-v2v`) | Offline-VirtIO-Treiberinjektion mit `virt-v2v` + `virtio-win.iso` | UNVERIFIED | Erfordert `virt-v2v` + Windows-VirtIO-ISO (`B-004` in `BLOCKERS.md`) |

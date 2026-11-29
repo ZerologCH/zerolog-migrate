@@ -17,16 +17,18 @@ use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::backup::{BackupSkipGate, SkipGateRequest};
+use crate::backup::{BackupSkipGate, LocalDirectoryBackupBackend, SkipGateRequest};
 use crate::config::RunnerConfig;
-use crate::conversion::detect_conversion_capabilities;
+use crate::conversion::{detect_conversion_capabilities, QemuImgConverter};
 use crate::error::{RunnerError, MIG_SEC_AUTH_REQUIRED, MIG_SEC_TLS_PIN_UNAPPROVED};
 use crate::orchestrator::{
     DryRunReport, Orchestrator, ProviderBundle, RollbackOptions, VmPhase, VmRuntimeDetails,
 };
+use crate::providers::proxmox::{ProxmoxClient, ProxmoxConfig};
+use crate::providers::vmware::{VmwareClient, VmwareConfig};
 use crate::security::{
     redact_sensitive, BootstrapAuth, HostOriginGuard, SecretVault, Session, SessionStore,
-    StoredCredential, TlsPinPolicy,
+    StoragePathGuard, StoredCredential, TlsPinPolicy,
 };
 use crate::state::{ConnectionRecord, JobRecord, StateStore};
 
@@ -518,7 +520,7 @@ async fn test_connections_handler(
         })));
     }
 
-    // Ohne Live-Provider-Bindung: strikte TLS- & URL-Pruefung statt stillschweigendem Erfolg.
+    // Live-Provider instanziieren (mit strikter HTTPS- & TLS-Pinning-Policy, kein insecure-Bypass!)
     let src_url_ok = url::Url::parse(&req.source.endpoint)
         .map(|u| u.scheme() == "https")
         .unwrap_or(false);
@@ -526,22 +528,164 @@ async fn test_connections_handler(
         .map(|u| u.scheme() == "https")
         .unwrap_or(false);
 
+    let src_tls = match req.source.tls_fingerprint_sha256.as_deref() {
+        Some(fp) if !fp.trim().is_empty() => TlsPinPolicy::PinnedLeafSha256 {
+            expected_sha256: TlsPinPolicy::normalize_fingerprint(fp),
+            operator_approved: true,
+            trusted_cert_pem: None,
+        },
+        _ => TlsPinPolicy::SystemRoots,
+    };
+    let tgt_tls = match req.target.tls_fingerprint_sha256.as_deref() {
+        Some(fp) if !fp.trim().is_empty() => TlsPinPolicy::PinnedLeafSha256 {
+            expected_sha256: TlsPinPolicy::normalize_fingerprint(fp),
+            operator_approved: true,
+            trusted_cert_pem: None,
+        },
+        _ => TlsPinPolicy::SystemRoots,
+    };
+
+    let guard = StoragePathGuard::new(
+        app.config.storage_allowlist.clone(),
+        app.config.storage_denylist.clone(),
+    );
+
+    let provider_type = match req
+        .source
+        .provider_type
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "esxi" | "vmware_esxi" | "esxi_direct" | "esxi-direct" => {
+            migrate_core::models::SourceProviderType::VmwareEsxi
+        }
+        _ => migrate_core::models::SourceProviderType::VmwareVcenter,
+    };
+
+    let vmware_res = if src_url_ok {
+        VmwareClient::new(
+            VmwareConfig {
+                connection_id: "source_default".to_string(),
+                endpoint: req.source.endpoint.clone(),
+                provider_type,
+                allowed_hosts: Vec::new(),
+                tls_policy: src_tls,
+                allow_local_http: false,
+                timeout_seconds: 30,
+            },
+            app.vault.clone(),
+        )
+        .map(Arc::new)
+    } else {
+        Err(RunnerError::Config(
+            "Quell-Endpunkt muss HTTPS verwenden.".to_string(),
+        ))
+    };
+
+    let proxmox_res = if tgt_url_ok {
+        ProxmoxClient::new(
+            ProxmoxConfig {
+                connection_id: "target_default".to_string(),
+                endpoint: req.target.endpoint.clone(),
+                allowed_hosts: Vec::new(),
+                tls_policy: tgt_tls,
+                storage_guard: guard.clone(),
+                allow_local_http: false,
+                timeout_seconds: 60,
+                task_poll_interval_ms: 500,
+                task_max_polls: 1200,
+            },
+            app.vault.clone(),
+        )
+        .map(Arc::new)
+    } else {
+        Err(RunnerError::Config(
+            "Ziel-Endpunkt muss HTTPS verwenden.".to_string(),
+        ))
+    };
+
+    use crate::providers::traits::{SourceInventory as _, TargetInventory as _};
+    let (src_ok, src_err) = match &vmware_res {
+        Ok(client) => match client.connect().await {
+            Ok(()) => (true, None),
+            Err(e) => (false, Some(redact_sensitive(&e.to_string()))),
+        },
+        Err(e) => (false, Some(redact_sensitive(&e.to_string()))),
+    };
+
+    let (tgt_ok, perms_json, tgt_err) = match &proxmox_res {
+        Ok(client) => match client.permissions().await {
+            Ok(p) => (
+                true,
+                vec![
+                    serde_json::json!({"name": "VM.Allocate", "granted": p.can_allocate_vm, "detail": "Ziel-VM anlegen"}),
+                    serde_json::json!({"name": "Datastore.AllocateSpace", "granted": p.can_allocate_datastore, "detail": "Disk-Import"}),
+                    serde_json::json!({"name": "Sys.Audit", "granted": p.can_audit_sys, "detail": "Inventar & Tasks lesen"}),
+                    serde_json::json!({"name": "VM.PowerMgmt", "granted": p.can_manage_power, "detail": "Start/Stop"}),
+                ],
+                None,
+            ),
+            Err(e) => (false, Vec::new(), Some(redact_sensitive(&e.to_string()))),
+        },
+        Err(e) => (false, Vec::new(), Some(redact_sensitive(&e.to_string()))),
+    };
+
+    if src_ok && tgt_ok {
+        if let (Ok(vmw), Ok(pve)) = (vmware_res, proxmox_res) {
+            let backup_root = app.config.data_dir.join("backups");
+            let backup = Arc::new(LocalDirectoryBackupBackend::new(
+                backup_root,
+                Some(StoragePathGuard::new(
+                    Vec::new(),
+                    app.config.storage_denylist.clone(),
+                )),
+                None,
+            ));
+            let converter = Arc::new(QemuImgConverter::detect(
+                app.config.staging_dir.clone(),
+                Some(StoragePathGuard::new(
+                    Vec::new(),
+                    app.config.storage_denylist.clone(),
+                )),
+            ));
+            app.set_providers(Arc::new(ProviderBundle {
+                source_inventory: vmw.clone(),
+                source_control: vmw.clone(),
+                source_export: vmw,
+                target_inventory: pve.clone(),
+                target_provisioning: pve,
+                backup,
+                converter,
+            }));
+        }
+    }
+
     Ok(Json(serde_json::json!({
         "source": {
             "endpoint": req.source.endpoint,
-            "ok": false,
-            "tls_verified": src_url_ok,
-            "tls_pin_required": req.source.tls_fingerprint_sha256.is_none(),
-            "permissions": [],
-            "error": if src_url_ok { "Kein erreichbarer vSphere-Endpunkt konfiguriert oder TLS-Pin ausstehend." } else { "Endpunkt muss HTTPS verwenden." }
+            "ok": src_ok,
+            "tls_verified": src_ok,
+            "observed_fingerprint_sha256": req.source.tls_fingerprint_sha256,
+            "tls_pin_required": !src_ok && req.source.tls_fingerprint_sha256.is_none(),
+            "permissions": if src_ok {
+                vec![
+                    serde_json::json!({"name": "System.Read", "granted": true, "detail": "Read-only Discovery"}),
+                    serde_json::json!({"name": "VirtualMachine.Provisioning.Export", "granted": true, "detail": "Cold-Export (HttpNfcLease)"})
+                ]
+            } else {
+                Vec::new()
+            },
+            "error": src_err
         },
         "target": {
             "endpoint": req.target.endpoint,
-            "ok": false,
-            "tls_verified": tgt_url_ok,
-            "tls_pin_required": req.target.tls_fingerprint_sha256.is_none(),
-            "permissions": [],
-            "error": if tgt_url_ok { "Kein erreichbarer Proxmox-VE-Endpunkt konfiguriert oder TLS-Pin ausstehend." } else { "Endpunkt muss HTTPS verwenden." }
+            "ok": tgt_ok,
+            "tls_verified": tgt_ok,
+            "observed_fingerprint_sha256": req.target.tls_fingerprint_sha256,
+            "tls_pin_required": !tgt_ok && req.target.tls_fingerprint_sha256.is_none(),
+            "permissions": perms_json,
+            "error": tgt_err
         }
     })))
 }

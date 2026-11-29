@@ -29,13 +29,13 @@ RUN if [ -f package-lock.json ]; then \
     fi
 
 COPY web/ ./
-RUN npm run build
+RUN npm run build:runner
 
 # -----------------------------------------------------------------------------
 # Stage 2: Rust-Workspace (`migrate-runner` und `migrate-cli`) im Release-Modus bauen
 # -----------------------------------------------------------------------------
-# Digest-Pin vor Release ersetzen, z.B.: rust:1.85-bookworm@sha256:<pinned-digest>
-FROM rust:1.85-bookworm AS rust-builder
+# Digest-Pin vor Release ersetzen, z.B.: rust:1-bookworm@sha256:<pinned-digest>
+FROM rust:1-bookworm AS rust-builder
 
 WORKDIR /src
 
@@ -44,8 +44,8 @@ COPY Cargo.toml Cargo.lock* ./
 COPY schemas/ ./schemas/
 COPY crates/ ./crates/
 
-# Gebaute Web-Assets fuer optionale Einbettung (rust-embed) bereitstellen.
-COPY --from=web-builder /src/web/dist ./web/dist
+# Gebaute Web-Assets fuer Einbettung (rust-embed erwartet web/dist-runner) bereitstellen.
+COPY --from=web-builder /src/web/dist-runner ./web/dist-runner
 
 # Beide Runner- und CLI-Crates im Release-Modus kompilieren.
 # Sobald Cargo.lock eingecheckt ist, erzwingt `--locked` identische Abhaengigkeiten.
@@ -69,10 +69,10 @@ ARG PKG_QEMU_UTILS=qemu-utils
 ARG PKG_TINI=tini
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    MIGRATE_BIND=0.0.0.0:8080 \
+    MIGRATE_LISTEN_ADDR=0.0.0.0:8080 \
     MIGRATE_DATA_DIR=/data \
     MIGRATE_STAGING_DIR=/staging \
-    MIGRATE_WEB_DIR=/usr/share/zerolog-migrate/web
+    MIGRATE_STATIC_WEB_DIR=/usr/share/zerolog-migrate/web
 
 # Nur zwingend benoetigte Runtime-Pakete installieren (kein curl, kein ssh-client, kein VDDK).
 RUN apt-get update \
@@ -86,8 +86,9 @@ RUN apt-get update \
  && mkdir -p /data /staging /backup /usr/share/zerolog-migrate/web \
  && chown -R 10001:10001 /data /staging /backup /usr/share/zerolog-migrate
 
-COPY --from=rust-builder --chown=0:0 --chmod=0755 /src/target/release/zerolog-migrate /usr/local/bin/zerolog-migrate
-COPY --from=web-builder --chown=0:0 /src/web/dist /usr/share/zerolog-migrate/web
+COPY --from=rust-builder --chown=0:0 /src/target/release/zerolog-migrate /usr/local/bin/zerolog-migrate
+COPY --from=web-builder --chown=0:0 /src/web/dist-runner /usr/share/zerolog-migrate/web
+RUN chmod 0755 /usr/local/bin/zerolog-migrate
 
 VOLUME ["/data", "/staging"]
 
@@ -102,4 +103,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD ["/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /api/v1/health HTTP/1.1\\r\\nHost: 127.0.0.1:8080\\r\\nConnection: close\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q '200'"]
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/zerolog-migrate"]
-CMD ["serve", "--bind", "0.0.0.0:8080", "--data-dir", "/data", "--staging-dir", "/staging"]
+CMD ["serve", "--listen", "0.0.0.0:8080", "--data-dir", "/data", "--staging-dir", "/staging"]

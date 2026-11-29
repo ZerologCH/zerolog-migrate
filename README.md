@@ -9,18 +9,18 @@ ZeroLog Migrate hat keine Laufzeitabhaengigkeit auf ZeroLog-Server, keine Cloud-
 
 ## Projektstatus (Meilensteine M0 bis M5)
 
-Die folgende Uebersicht dokumentiert den aktuellen Stand ohne unbewiesene Produktionszusagen. Reale Hypervisor-Abnahmen gegen ESXi/vCenter und Proxmox VE stehen derzeit aus (siehe [BLOCKERS.md](docs/development/BLOCKERS.md)).
+Die folgende Uebersicht dokumentiert den aktuellen Stand ohne unbewiesene Produktionszusagen (Details siehe [STATUS.md](docs/development/STATUS.md) und [BLOCKERS.md](docs/development/BLOCKERS.md)).
 
 | Meilenstein | Umfang | Status | Verifikationsstand |
 |---|---|---|---|
-| M0 | Architektur, ADRs, Plan-Schema v1, Threat Model | Abgeschlossen (Design) | Realer Lab-Spike gegen ESXi/vCenter und PVE ausstehend (`unverified`) |
+| M0 | Architektur, ADRs, Plan-Schema v1, Threat Model, Lab-Spike | Abgeschlossen (Lab-Spike verifiziert) | Realer ESXi-8.0-U3-zu-PVE-9.3-Spike bestanden (`B-001` geloest) |
 | M1 | `migrate-core`, `migrate-wasm`, Offline-Planer, Zero-Upload-Playwright | Abgeschlossen (lokal verifiziert) | Unit-, Contract-, Property- und Privacy-E2E-Tests gruen |
-| M2 | Lokaler Runner, VMware-SOAP/NFC-Export, `qemu-img`-Konvertierung, PVE-Import | Lokal verifiziert | HTTP-Protokoll-Stubs und lokales `qemu-img` automatisiert; reale Hypervisor-Tests `unverified` |
-| M3 | Backup/Restore, Skip-Gate, Crash-Reconciliation, Phased Rollback, Multi-VM-DAG | Lokal verifiziert | Fault-Injection und Fake-E2E automatisiert; reale Lab-Restore- und Windows-Guest-Tests `unverified` |
-| M4 | MIT-Lizenz, Docker-Packaging, Runbooks, Security-Hardening, Release-Checkliste | Lokal verifiziert | Security-/CLI-Tests gruen; `docker build` auf Host mit Docker-Daemon `unverified` |
+| M2 | Lokaler Runner, VMware-SOAP/NFC-Export, `qemu-img`-Konvertierung, PVE-Import | Im isolierten Lab verifiziert (Linux) | Reale Cold-Migration ESXi 8.0 U3 -> PVE 9.3 (`lvmthin`) inkl. VirtIO-Boot bestanden; vCenter/PVE-8.x/Windows (`virt-v2v`) separat `unverified` |
+| M3 | Backup/Restore, Skip-Gate, Crash-Reconciliation, Phased Rollback, Multi-VM-DAG | Im isolierten Lab verifiziert (Linux) | Fault-Injection + realer Lab-Nachweis (Backup-Verify, Dual-Restore, Phased-Rollback, Lock, Quell-VM unveraendert); Windows-Guest (`B-004`) `unverified` |
+| M4 | MIT-Lizenz, Docker-Packaging, Runbooks, Security-Hardening, Release-Checkliste | Verifiziert (inkl. Docker-Build/Smoke) | Security-/CLI-/Live-API-Tests + Multi-Stage-`docker build` & Non-Root-Container-Smoke bestanden (`B-003` geloest) |
 | M5 | Optionales VDDK/CBT (Warm-Migration) und Packer-Appliance | Nicht begonnen | Ausserhalb Cold-MVP; erfordert separate Freigabe (VDDK wird niemals gebuendelt) |
 
-**Wichtiger Hinweis:** Alle realen Hypervisor-, Storage- und Guest-OS-Kombinationen in [SUPPORT-MATRIX.md](docs/compatibility/SUPPORT-MATRIX.md) sind bis zum erfolgreichen Abschluss echter Lab-Laeufe explizit als `unverified` markiert und nicht als produktionsreif freigegeben.
+**Wichtiger Hinweis:** Verifiziert ist derzeit die im isolierten Nested-Lab getestete Kombination (**VMware ESXi 8.0 U3 Direct -> Proxmox VE 9.3 / `lvmthin` / Linux VirtIO**). Alle noch nicht real getesteten Kombinationen (u. a. vCenter, ESXi 7.0, PVE 8.x, NFS/ZFS/Ceph, Windows-Guests mit `virt-v2v`) bleiben in [SUPPORT-MATRIX.md](docs/compatibility/SUPPORT-MATRIX.md) explizit als `unverified` markiert.
 
 ## Architektur im Ueberblick
 
@@ -103,7 +103,7 @@ Fuer Migrationen mit lokalem Staging- und Backup-Speicher sowie gehaerteten Cont
 Hinweise zum Container:
 - Im Container bindet der Dienst auf `0.0.0.0:8080`; auf dem Host darf im Standardbetrieb ausschliesslich `127.0.0.1:8080:8080` veroeffentlicht werden.
 - Der Container laeuft als Non-Root-Benutzer `migrate` (UID `10001`), ohne `--privileged` und ohne gebuendeltes VDDK.
-- Der tatsaechliche `docker build`-Nachweis ist derzeit als `unverified` markiert, bis ein Container-Build auf einem Host mit Docker-Daemon verifiziert wurde (siehe `B-003` in [BLOCKERS.md](docs/development/BLOCKERS.md)).
+- Der Multi-Stage-`docker build` (`docker/Dockerfile`) sowie der Non-Root-Container-Smoke-Test (UID `10001`, `0600`-Bootstrap-Token, `/api/v1/health`, in-container `HEALTHCHECK`, Session/Capabilities-API, eingebettete Runner-UI) sind verifiziert (`B-003` in [BLOCKERS.md](docs/development/BLOCKERS.md)).
 
 ## Lizenz
 

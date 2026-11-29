@@ -411,12 +411,17 @@ if [[ "$LAB_RUN_ISOLATED_MIGRATION" == "1" ]]; then
   info "Verifiziere Quell-VM-Integritaet (Read-Only): VM=${LAB_TEST_VM_ID} muss unveraendert existieren..."
   SOURCE_VERIFY_OUT="${RUN_TMP_DIR}/source-verify.json"
 
+  SOURCE_TLS_ARGS=()
+  if [[ -n "${LAB_SOURCE_TLS_SHA256:-}" ]]; then
+    SOURCE_TLS_ARGS+=(--source-tls-sha256 "$LAB_SOURCE_TLS_SHA256")
+  fi
+
   "$RUNNER_BIN" inspect-source-vm \
     --source-url "$LAB_SOURCE_URL" \
     --vm-id "$LAB_TEST_VM_ID" \
     --credentials-file "$CRED_RUNTIME_FILE" \
     --output "$SOURCE_VERIFY_OUT" \
-    "${TLS_ARGS[@]}"
+    "${SOURCE_TLS_ARGS[@]}"
 
   if [[ ! -s "$SOURCE_VERIFY_OUT" ]]; then
     die "Quell-VM-Verifikation fehlgeschlagen: Leere Inspektionsantwort fuer ${LAB_TEST_VM_ID}."

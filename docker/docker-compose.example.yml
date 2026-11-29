@@ -29,7 +29,7 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
     environment:
-      MIGRATE_BIND: "0.0.0.0:8080"
+      MIGRATE_LISTEN_ADDR: "0.0.0.0:8080"
       MIGRATE_DATA_DIR: "/data"
       MIGRATE_STAGING_DIR: "/staging"
       MIGRATE_BACKUP_DIR: "/backup"

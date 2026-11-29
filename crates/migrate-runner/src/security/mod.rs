@@ -999,7 +999,7 @@ impl TlsPinPolicy {
             Self::PinnedLeafSha256 {
                 expected_sha256,
                 operator_approved,
-                trusted_cert_pem,
+                trusted_cert_pem: _,
             } => {
                 if !operator_approved {
                     return Err(RunnerError::coded(
@@ -1010,24 +1010,96 @@ impl TlsPinPolicy {
                     ));
                 }
                 let norm = Self::normalize_fingerprint(expected_sha256);
-                if norm.len() != 64 {
+                if norm.len() != 64 || !norm.chars().all(|c| c.is_ascii_hexdigit()) {
                     return Err(RunnerError::Config(
                         "Pinned SHA-256 Fingerprint muss genau 64 Hex-Zeichen enthalten."
                             .to_string(),
                     ));
                 }
-                if let Some(pem) = trusted_cert_pem {
-                    let cert = Certificate::from_pem(pem.as_bytes()).map_err(|e| {
-                        RunnerError::Config(format!("Ungueltiges gepinntes Zertifikat (PEM): {e}"))
-                    })?;
-                    builder = builder.add_root_certificate(cert);
-                }
+                let verifier = std::sync::Arc::new(PinnedSha256CertVerifier::new(norm));
+                let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+                let tls_cfg = rustls::ClientConfig::builder_with_provider(provider)
+                    .with_safe_default_protocol_versions()
+                    .map_err(|e| {
+                        RunnerError::Internal(format!("TLS-Konfiguration fehlgeschlagen: {e}"))
+                    })?
+                    .dangerous()
+                    .with_custom_certificate_verifier(verifier)
+                    .with_no_client_auth();
+                builder = builder.use_preconfigured_tls(tls_cfg);
             }
         }
 
         builder.build().map_err(|e| {
             RunnerError::Internal(format!("HTTP-Client konnte nicht erstellt werden: {e}"))
         })
+    }
+}
+
+/// Kryptografischer rustls Leaf-Zertifikats-Pin-Verifier (prueft exakten SHA-256-Fingerprint
+/// des End-Entity-Zertifikats sowie die echte TLS-Handshake-Signatur ohne `insecure`-Bypass).
+#[derive(Debug)]
+struct PinnedSha256CertVerifier {
+    expected_sha256: String,
+    algs: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+impl PinnedSha256CertVerifier {
+    fn new(expected_sha256: String) -> Self {
+        Self {
+            expected_sha256,
+            algs: rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        }
+    }
+}
+
+impl rustls::client::danger::ServerCertVerifier for PinnedSha256CertVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let observed = sha256_hex(end_entity.as_ref());
+        if constant_time_eq(self.expected_sha256.as_bytes(), observed.as_bytes()) {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::Other(rustls::OtherError(std::sync::Arc::new(
+                    std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "TLS-Zertifikats-Fingerprint stimmt nicht ueberein (erwartet: {}, beobachtet: {})",
+                            self.expected_sha256, observed
+                        ),
+                    ),
+                ))),
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algs)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algs)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.algs.supported_schemes()
     }
 }
 
@@ -1057,6 +1129,24 @@ impl StoragePathGuard {
 
     pub fn denylist(&self) -> &[String] {
         &self.denylist
+    }
+
+    /// Prueft ausschliesslich gegen die Denylist (z.B. fuer einen temporaeren PVE-Import-Staging-Storage).
+    pub fn check_denylist_only(&self, storage_id: &str) -> Result<(), RunnerError> {
+        for denied in &self.denylist {
+            let d = denied.trim();
+            if !d.is_empty() && storage_id.eq_ignore_ascii_case(d) {
+                return Err(RunnerError::coded(
+                    MIG_STOR_GUARD_DENYLISTED,
+                    format!(
+                        "Schreibzugriff auf gesperrten Storage '{storage_id}' (Denylist) blockiert."
+                    ),
+                    Some("Explizit freigegebenen Ziel-Storage konfigurieren.".into()),
+                    StatusCode::FORBIDDEN,
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Prueft eine Storage-ID sowie optional Mountpoint und konkreten Schreibpfad.

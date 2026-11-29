@@ -1279,6 +1279,7 @@ name = "migrate-cli"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
  "clap",
  "migrate-core",
  "migrate-runner",
@@ -1287,6 +1288,8 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1330,6 +1333,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "rust-embed",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1838,6 +1842,7 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "quinn",

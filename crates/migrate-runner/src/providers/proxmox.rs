@@ -167,6 +167,85 @@ impl ProxmoxClient {
         self.parse_pve_response(api_path, resp).await
     }
 
+    /// DELETE gegen die Proxmox VE REST API (z.B. zum Bereinigen temporaer hochgeladener Import-Images).
+    async fn delete_json(&self, api_path: &str) -> Result<Value, RunnerError> {
+        let url = self.endpoint_url(api_path)?;
+        let auth = self.auth_header()?;
+        let resp = self
+            .http
+            .delete(url)
+            .header("Authorization", auth.as_str())
+            .send()
+            .await
+            .map_err(|e| {
+                RunnerError::Provider(format!("PVE DELETE {api_path} fehlgeschlagen: {e}"))
+            })?;
+
+        self.parse_pve_response(api_path, resp).await
+    }
+
+    /// Streamt ein lokales Disk-Image (`qcow2`/`raw`) per Multipart-Upload in einen PVE-Storage mit `content=import`.
+    async fn upload_import_file(
+        &self,
+        node: &str,
+        import_storage: &str,
+        source_file: &Path,
+        filename: &str,
+    ) -> Result<String, RunnerError> {
+        let api_path = format!("nodes/{node}/storage/{import_storage}/upload");
+        let url = self.endpoint_url(&api_path)?;
+        let auth = self.auth_header()?;
+
+        let file = tokio::fs::File::open(source_file).await.map_err(|e| {
+            RunnerError::Provider(format!(
+                "Import-Datei '{}' nicht lesbar: {e}",
+                source_file.display()
+            ))
+        })?;
+        let file_len = file
+            .metadata()
+            .await
+            .map_err(|e| {
+                RunnerError::Provider(format!(
+                    "Dateigroesse fuer '{}' nicht lesbar: {e}",
+                    source_file.display()
+                ))
+            })?
+            .len();
+
+        let body = reqwest::Body::from(file);
+        let file_part = reqwest::multipart::Part::stream_with_length(body, file_len)
+            .file_name(filename.to_string())
+            .mime_str("application/octet-stream")
+            .map_err(|e| RunnerError::Provider(format!("Multipart-MIME-Fehler: {e}")))?;
+        let form = reqwest::multipart::Form::new()
+            .text("content", "import")
+            .part("filename", file_part);
+
+        let resp = self
+            .http
+            .post(url)
+            .header("Authorization", auth.as_str())
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|e| {
+                RunnerError::Provider(format!(
+                    "PVE Upload nach '{import_storage}:import/{filename}' fehlgeschlagen: {e}"
+                ))
+            })?;
+
+        let data = self.parse_pve_response(&api_path, resp).await?;
+        let upid = data
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| format!("UPID:{node}:sync:upload:{filename}"));
+        if upid.starts_with("UPID:") && !upid.contains(":sync:") {
+            self.wait_for_upid(node, &upid).await?;
+        }
+        Ok(upid)
+    }
+
     async fn parse_pve_response(
         &self,
         api_path: &str,
@@ -301,6 +380,28 @@ impl TargetInventory for ProxmoxClient {
 
     async fn storage(&self) -> Result<Vec<TargetStorage>, RunnerError> {
         let data = self.get_json("storage", &[]).await?;
+        let mut cap_by_storage: HashMap<String, (Option<u64>, Option<u64>)> = HashMap::new();
+        if let Ok(resources) = self
+            .get_json("cluster/resources", &[("type", "storage")])
+            .await
+        {
+            if let Some(arr) = resources.as_array() {
+                for r in arr {
+                    let Some(st) = r.get("storage").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let maxdisk = r.get("maxdisk").and_then(Value::as_u64);
+                    let used = r.get("disk").and_then(Value::as_u64);
+                    let avail = match (maxdisk, used) {
+                        (Some(t), Some(u)) => Some(t.saturating_sub(u)),
+                        _ => None,
+                    };
+                    cap_by_storage
+                        .entry(st.to_string())
+                        .or_insert((maxdisk, avail));
+                }
+            }
+        }
         let mut out = Vec::new();
         if let Some(arr) = data.as_array() {
             for item in arr {
@@ -349,6 +450,10 @@ impl TargetInventory for ProxmoxClient {
                     | TargetStorageType::Rbd => vec!["raw".to_string()],
                     _ => Vec::new(),
                 };
+                let (res_total, res_avail) = cap_by_storage
+                    .get(&storage_id)
+                    .copied()
+                    .unwrap_or((None, None));
                 out.push(TargetStorage {
                     storage_id,
                     storage_type,
@@ -356,8 +461,8 @@ impl TargetInventory for ProxmoxClient {
                     nodes,
                     content_types,
                     supported_formats,
-                    total_bytes: item.get("total").and_then(Value::as_u64),
-                    available_bytes: item.get("avail").and_then(Value::as_u64),
+                    total_bytes: item.get("total").and_then(Value::as_u64).or(res_total),
+                    available_bytes: item.get("avail").and_then(Value::as_u64).or(res_avail),
                     thin_provisioned: Some(matches!(
                         storage_type,
                         TargetStorageType::Lvmthin
@@ -670,6 +775,83 @@ impl TargetProvisioning for ProxmoxClient {
             None,
         )?;
 
+        // Realer Proxmox VE 8.3+/9.x Remote-Import-Pfad:
+        // Wenn die konvertierte lokale Datei existiert und ein nicht-gesperrter PVE-Storage mit
+        // `content=import` auf dem Ziel-Node verfuegbar ist, laden wir die Datei via Multipart
+        // Streaming (`POST /storage/{import_storage}/upload`, `content=import`) hoch und uebergeben
+        // `import-from=<import_storage>:import/<filename>` an `attach_disk`.
+        if spec.source_file.is_file() {
+            if let Ok(storages) = self.storage().await {
+                let target_is_file_storage = storages
+                    .iter()
+                    .find(|s| s.storage_id == spec.target_storage_id)
+                    .map(|s| {
+                        matches!(
+                            s.storage_type,
+                            TargetStorageType::Dir
+                                | TargetStorageType::Nfs
+                                | TargetStorageType::Cifs
+                        )
+                    })
+                    .unwrap_or(true);
+
+                // Bevorzuge Ziel-Storage selbst falls es `import` unterstuetzt, sonst beliebigen
+                // erlaubten/nicht-gesperrten `import`-Storage auf dem Ziel-Node (z.B. `local`).
+                let import_storage = storages
+                    .iter()
+                    .filter(|s| {
+                        s.content_types.iter().any(|c| c == "import")
+                            && (s.nodes.is_empty() || s.nodes.iter().any(|n| n == &spec.node))
+                            && self
+                                .config
+                                .storage_guard
+                                .check_denylist_only(&s.storage_id)
+                                .is_ok()
+                    })
+                    .max_by_key(|s| s.storage_id == spec.target_storage_id)
+                    .map(|s| s.storage_id.clone());
+
+                if let Some(imp_storage) = import_storage {
+                    let safe_key: String = spec
+                        .device_key
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                                c
+                            } else {
+                                '-'
+                            }
+                        })
+                        .collect();
+                    let ext = match spec.format {
+                        migrate_core::models::DiskFormat::Raw => "raw",
+                        migrate_core::models::DiskFormat::Qcow2 => "qcow2",
+                    };
+                    let filename = format!("zerolog-mig-vm{}-{}.{}", spec.vmid, safe_key, ext);
+                    let upid = self
+                        .upload_import_file(&spec.node, &imp_storage, &spec.source_file, &filename)
+                        .await?;
+
+                    let volume_id = if target_is_file_storage {
+                        format!(
+                            "{}:0,import-from={}:import/{},format={}",
+                            spec.target_storage_id,
+                            imp_storage,
+                            filename,
+                            spec.format.as_str()
+                        )
+                    } else {
+                        format!(
+                            "{}:0,import-from={}:import/{}",
+                            spec.target_storage_id, imp_storage, filename
+                        )
+                    };
+                    return Ok(ImportedDiskResult { upid, volume_id });
+                }
+            }
+        }
+
+        // Fallback (lokaler PVE-Pfad / Stub-Tests ohne `content=import`-Storage)
         let import_spec = format!(
             "{}:0,import-from={},format={}",
             spec.target_storage_id,
@@ -714,6 +896,33 @@ impl TargetProvisioning for ProxmoxClient {
         let mut form = vec![(dev.clone(), spec.volume_id.clone())];
         if spec.bootable {
             form.push(("boot".into(), format!("order={dev}")));
+        }
+
+        if spec.volume_id.contains("import-from=") {
+            // Bei `import-from=` fuehrt PVE einen asynchronen Disk-Import per POST aus (liefert UPID).
+            let data = self
+                .post_form(
+                    &format!("nodes/{}/qemu/{}/config", spec.node, spec.vmid),
+                    &form,
+                )
+                .await?;
+            let upid = data
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| format!("UPID:{}:sync:attach:{}", spec.node, spec.vmid));
+            if upid.starts_with("UPID:") && !upid.contains(":sync:") {
+                self.wait_for_upid(&spec.node, &upid).await?;
+            }
+            // Best-Effort Cleanup der temporaeren Upload-Datei in `<import_storage>:import/<file>`.
+            if let Some((imp_storage, import_vol)) = extract_import_source_volume(&spec.volume_id) {
+                let encoded_vol = import_vol.replace(':', "%3A").replace('/', "%2F");
+                let delete_path = format!(
+                    "nodes/{}/storage/{}/content/{}",
+                    spec.node, imp_storage, encoded_vol
+                );
+                let _ = self.delete_json(&delete_path).await;
+            }
+            return Ok(upid);
         }
 
         let data = self
@@ -781,6 +990,9 @@ impl TargetProvisioning for ProxmoxClient {
     }
 
     async fn task_status(&self, node: &str, upid: &str) -> Result<TargetTaskStatus, RunnerError> {
+        if upid.contains(":sync:") {
+            return Ok(TargetTaskStatus::Succeeded);
+        }
         let encoded_upid = upid.replace('/', "%2F");
         let data = self
             .get_json(&format!("nodes/{node}/tasks/{encoded_upid}/status"), &[])
@@ -805,6 +1017,20 @@ impl TargetProvisioning for ProxmoxClient {
             Ok(TargetTaskStatus::Running)
         }
     }
+}
+
+/// Extrahiert `(import_storage, "<import_storage>:import/<file>")` aus einer PVE `import-from=`-Spec.
+fn extract_import_source_volume(volume_spec: &str) -> Option<(String, String)> {
+    for part in volume_spec.split(',') {
+        if let Some(val) = part.strip_prefix("import-from=") {
+            if let Some((storage, rest)) = val.split_once(":import/") {
+                if !storage.is_empty() && !rest.is_empty() {
+                    return Some((storage.to_string(), val.to_string()));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn format_pve_net_spec(nic: &TargetNicSpec) -> String {

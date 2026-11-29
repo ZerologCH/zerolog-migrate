@@ -1194,10 +1194,20 @@ impl Orchestrator {
                 .await
             {
                 Ok(()) => {
-                    let after = providers
+                    let mut after = providers
                         .source_inventory
                         .power_state(&vm.stable_id)
                         .await?;
+                    for _ in 0..60 {
+                        if after == PowerState::PoweredOff {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        after = providers
+                            .source_inventory
+                            .power_state(&vm.stable_id)
+                            .await?;
+                    }
                     if after != PowerState::PoweredOff {
                         self.state.complete_intent(
                             &intent.intent_id,
@@ -1282,6 +1292,10 @@ impl Orchestrator {
             .staging_dir
             .join(job_id)
             .join(crate::backup::sanitize_archive_segment(&vm.stable_id)?);
+        let staging_guard = StoragePathGuard::new(
+            vec![self.config.staging_dir.to_string_lossy().to_string()],
+            self.config.storage_denylist.clone(),
+        );
         let export_start = Instant::now();
         let mut staged_disks = Vec::new();
         let mut total_exported = 0u64;
@@ -1298,7 +1312,7 @@ impl Orchestrator {
                 &vm_staging_dir,
                 &stem,
                 plan.execution_settings.bandwidth_limit_mbps,
-                Some(&self.storage_guard),
+                Some(&staging_guard),
                 Duration::from_millis(250),
             )
             .await

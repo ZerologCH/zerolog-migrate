@@ -18,6 +18,10 @@ use migrate_runner::security::StoragePathGuard;
 use migrate_runner::state::StateStore;
 use tracing_subscriber::EnvFilter;
 
+mod live;
+
+use live::LiveConnectionArgs;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "zerolog-migrate",
@@ -56,6 +60,27 @@ enum Commands {
         storage_allowlist: Vec<String>,
         #[arg(long, env = "MIGRATE_STORAGE_DENYLIST", value_delimiter = ',')]
         storage_denylist: Vec<String>,
+    },
+    /// Read-Only Discovery gegen echte ESXi/vCenter-Quelle und Proxmox-VE-Ziel
+    Discover {
+        #[arg(long)]
+        source_url: String,
+        #[arg(long)]
+        target_url: String,
+        #[arg(long)]
+        target_node: Option<String>,
+        #[arg(long)]
+        credentials_file: PathBuf,
+        #[arg(long, value_delimiter = ',')]
+        storage_allowlist: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
+        storage_denylist: Vec<String>,
+        #[arg(long)]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        source_tls_sha256: Option<String>,
+        #[arg(long)]
+        target_tls_sha256: Option<String>,
     },
     /// Parst RVTools XLSX, RVTools CSV-Dateien oder VMX in einen kanonischen Plan v1
     Parse {
@@ -97,14 +122,90 @@ enum Commands {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Read-only Dry-Run eines Plans (keine VMs, Disks oder Power-Aenderungen)
+    /// Read-only Dry-Run eines Plans (offline via --plan oder live gegen Quelle & Ziel)
     DryRun {
         #[arg(long)]
-        plan: PathBuf,
+        plan: Option<PathBuf>,
+        #[arg(long)]
+        source_url: Option<String>,
+        #[arg(long)]
+        target_url: Option<String>,
+        #[arg(long)]
+        target_node: Option<String>,
+        #[arg(long)]
+        target_storage: Option<String>,
+        #[arg(long)]
+        vm_id: Option<String>,
+        #[arg(long)]
+        credentials_file: Option<PathBuf>,
+        #[arg(long, default_value = "./data")]
+        data_dir: PathBuf,
+        #[arg(long, default_value = "./staging")]
+        staging_dir: PathBuf,
+        #[arg(long)]
+        backup_dir: Option<PathBuf>,
         #[arg(long, value_delimiter = ',')]
         storage_allowlist: Vec<String>,
         #[arg(long, value_delimiter = ',')]
         storage_denylist: Vec<String>,
+        #[arg(long)]
+        source_tls_sha256: Option<String>,
+        #[arg(long)]
+        target_tls_sha256: Option<String>,
+    },
+    /// Fuehrt eine Cold-Migration gegen echte ESXi/vCenter-Quelle und Proxmox-VE-Ziel aus
+    Migrate {
+        #[arg(long, default_value = "cold")]
+        mode: String,
+        #[arg(long, default_value_t = false)]
+        isolated_only: bool,
+        #[arg(long)]
+        source_url: String,
+        #[arg(long)]
+        target_url: String,
+        #[arg(long)]
+        target_node: String,
+        #[arg(long)]
+        target_storage: String,
+        #[arg(long)]
+        vm_id: String,
+        #[arg(long)]
+        target_vmid: u32,
+        #[arg(long)]
+        credentials_file: PathBuf,
+        #[arg(long, value_delimiter = ',')]
+        storage_allowlist: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
+        storage_denylist: Vec<String>,
+        #[arg(long, default_value = "./data")]
+        data_dir: PathBuf,
+        #[arg(long, default_value = "./staging")]
+        staging_dir: PathBuf,
+        #[arg(long)]
+        backup_dir: Option<PathBuf>,
+        #[arg(long)]
+        isolated_bridge: Option<String>,
+        #[arg(long)]
+        plan: Option<PathBuf>,
+        #[arg(long)]
+        source_tls_sha256: Option<String>,
+        #[arg(long)]
+        target_tls_sha256: Option<String>,
+        #[arg(long, default_value_t = false)]
+        rollback_after_verify: bool,
+    },
+    /// Read-Only-Inspektion einer einzelnen Quell-VM (z.B. Integritaetsnachweis nach Migration)
+    InspectSourceVm {
+        #[arg(long)]
+        source_url: String,
+        #[arg(long)]
+        vm_id: String,
+        #[arg(long)]
+        credentials_file: PathBuf,
+        #[arg(long)]
+        output: Option<PathBuf>,
+        #[arg(long)]
+        source_tls_sha256: Option<String>,
     },
     /// Interaktive Skip-Gate-Pruefung fuer deaktiviertes Backup (CLI-Aequivalent zum UI-Gate)
     VerifyBackupSkip {
@@ -200,6 +301,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 token_file.display()
             );
             axum::serve(listener, router).await?;
+        }
+        Commands::Discover {
+            source_url,
+            target_url,
+            target_node,
+            credentials_file,
+            storage_allowlist,
+            storage_denylist,
+            output,
+            source_tls_sha256,
+            target_tls_sha256,
+        } => {
+            live::run_discover(
+                LiveConnectionArgs {
+                    source_url,
+                    target_url,
+                    source_tls_sha256,
+                    target_tls_sha256,
+                    credentials_file,
+                    storage_allowlist,
+                    storage_denylist,
+                },
+                target_node,
+                output,
+            )
+            .await?;
         }
         Commands::Parse {
             format,
@@ -307,38 +434,140 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::DryRun {
             plan,
+            source_url,
+            target_url,
+            target_node,
+            target_storage,
+            vm_id,
+            credentials_file,
+            data_dir,
+            staging_dir,
+            backup_dir,
             storage_allowlist,
             storage_denylist,
+            source_tls_sha256,
+            target_tls_sha256,
         } => {
-            let raw = std::fs::read_to_string(&plan)?;
-            let mut parsed = parse_plan_json(&raw)?;
-            for a in storage_allowlist {
-                if !parsed.target.storage_allowlist.contains(&a) {
-                    parsed.target.storage_allowlist.push(a);
+            if let (Some(src), Some(tgt)) = (source_url, target_url) {
+                let cred_file = credentials_file
+                    .ok_or("Fuer Live Dry-Run ist --credentials-file (Modus 0600) erforderlich.")?;
+                let bdir = backup_dir.unwrap_or_else(|| data_dir.join("backups"));
+                live::run_live_dry_run(
+                    LiveConnectionArgs {
+                        source_url: src,
+                        target_url: tgt,
+                        source_tls_sha256,
+                        target_tls_sha256,
+                        credentials_file: cred_file,
+                        storage_allowlist,
+                        storage_denylist,
+                    },
+                    target_node,
+                    target_storage,
+                    vm_id,
+                    plan,
+                    data_dir,
+                    staging_dir,
+                    bdir,
+                )
+                .await?;
+            } else {
+                let plan_path = plan.ok_or(
+                    "Fuer Offline Dry-Run muss --plan <DATEI> (oder --source-url + --target-url fuer Live Dry-Run) angegeben werden.",
+                )?;
+                let raw = std::fs::read_to_string(&plan_path)?;
+                let mut parsed = parse_plan_json(&raw)?;
+                for a in storage_allowlist {
+                    if !parsed.target.storage_allowlist.contains(&a) {
+                        parsed.target.storage_allowlist.push(a);
+                    }
+                }
+                for d in storage_denylist {
+                    if !parsed.target.storage_denylist.contains(&d) {
+                        parsed.target.storage_denylist.push(d);
+                    }
+                }
+                let res = validate_plan(&parsed);
+                let digest = compute_plan_digest(&parsed);
+                let out = serde_json::json!({
+                    "mode": "offline_dry_run",
+                    "plan_digest": digest,
+                    "can_start": !res.has_blockers && parsed.backup_policy.enabled,
+                    "backup_required": parsed.backup_policy.enabled,
+                    "validation": res,
+                    "unverified_capabilities": [
+                        "Live-Provider-Permissions (erfordern verbundenen Runner)",
+                        "Zielstorage-Write-Probe"
+                    ],
+                });
+                println!("{}", serde_json::to_string_pretty(&out)?);
+                if res.has_blockers {
+                    std::process::exit(2);
                 }
             }
-            for d in storage_denylist {
-                if !parsed.target.storage_denylist.contains(&d) {
-                    parsed.target.storage_denylist.push(d);
-                }
-            }
-            let res = validate_plan(&parsed);
-            let digest = compute_plan_digest(&parsed);
-            let out = serde_json::json!({
-                "mode": "offline_dry_run",
-                "plan_digest": digest,
-                "can_start": !res.has_blockers && parsed.backup_policy.enabled,
-                "backup_required": parsed.backup_policy.enabled,
-                "validation": res,
-                "unverified_capabilities": [
-                    "Live-Provider-Permissions (erfordern verbundenen Runner)",
-                    "Zielstorage-Write-Probe"
-                ],
-            });
-            println!("{}", serde_json::to_string_pretty(&out)?);
-            if res.has_blockers {
-                std::process::exit(2);
-            }
+        }
+        Commands::Migrate {
+            mode,
+            isolated_only,
+            source_url,
+            target_url,
+            target_node,
+            target_storage,
+            vm_id,
+            target_vmid,
+            credentials_file,
+            storage_allowlist,
+            storage_denylist,
+            data_dir,
+            staging_dir,
+            backup_dir,
+            isolated_bridge,
+            plan,
+            source_tls_sha256,
+            target_tls_sha256,
+            rollback_after_verify,
+        } => {
+            let bdir = backup_dir.unwrap_or_else(|| data_dir.join("backups"));
+            live::run_live_migrate(
+                LiveConnectionArgs {
+                    source_url,
+                    target_url,
+                    source_tls_sha256,
+                    target_tls_sha256,
+                    credentials_file,
+                    storage_allowlist,
+                    storage_denylist,
+                },
+                mode,
+                isolated_only,
+                target_node,
+                target_storage,
+                vm_id,
+                target_vmid,
+                isolated_bridge,
+                plan,
+                data_dir,
+                staging_dir,
+                bdir,
+                rollback_after_verify,
+            )
+            .await?;
+        }
+        Commands::InspectSourceVm {
+            source_url,
+            vm_id,
+            credentials_file,
+            output,
+            source_tls_sha256,
+        } => {
+            live::run_inspect_source_vm(
+                source_url,
+                source_tls_sha256,
+                vm_id,
+                credentials_file,
+                output,
+            )
+            .await?;
         }
         Commands::VerifyBackupSkip { plan, data_dir } => {
             let raw = std::fs::read_to_string(&plan)?;
