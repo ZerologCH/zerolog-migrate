@@ -582,6 +582,18 @@ impl Converter for QemuImgConverter {
                         ],
                     })
                 }
+                // Keine Host-Werkzeuge: Treiber liegen im Driver Store des Gasts; der
+                // Orchestrator aktiviert sie zweiphasig (SATA-Boot mit VirtIO-Dummy-Disk).
+                GuestAdaptationPolicy::VirtioPreinstalledDrivers => Ok(GuestAdaptationReport {
+                    applied: true,
+                    policy: req.policy,
+                    target_disk_bus: TargetDiskBus::Scsi,
+                    target_nic_model: TargetNicModel::Virtio,
+                    notes: vec![
+                        "Vorinstallierte Windows-VirtIO-Treiber: Ziel virtio-scsi-single + VirtIO-NIC, Aktivierung zweiphasig ueber SATA-Boot mit Dummy-Disk."
+                            .to_string(),
+                    ],
+                }),
                 GuestAdaptationPolicy::EmulatedFallback => Ok(GuestAdaptationReport {
                     applied: true,
                     policy: req.policy,
@@ -598,7 +610,7 @@ impl Converter for QemuImgConverter {
                         "Windows-VM '{}' hat keine freigegebene Gastanpassungs-Richtlinie.",
                         req.vm_stable_id
                     ),
-                    Some("Entweder 'virtio_verified_drivers' oder 'emulated_fallback' setzen.".into()),
+                    Some("'virtio_preinstalled_drivers', 'virtio_verified_drivers' oder 'emulated_fallback' setzen.".into()),
                     StatusCode::PRECONDITION_FAILED,
                 )),
             },
@@ -724,4 +736,643 @@ pub fn compute_file_sha256_and_size(path: &Path) -> Result<(u64, String), Runner
         total = total.saturating_add(n as u64);
     }
     Ok((total, hex::encode(hasher.finalize())))
+}
+
+// ============================================================================
+// Warm-Migration (M5): Delta-Patching der lokalen RAW-Staging-Images
+// ============================================================================
+//
+// Die Staging-RAW-Datei je Disk ist das Patch-Ziel: Pre-Copy fuellt sie vollstaendig,
+// jede Delta-Runde schreibt nur die per CBT gemeldeten Bereiche an denselben Offsets.
+// Gelesen wird aus einer lokal nachgebauten VMDK-Kette (heruntergeladene Delta-Disk ->
+// monolithicFlat-Deskriptor -> Staging-RAW) mit `qemu-img dd`, niemals ueber eine Shell.
+
+use crate::providers::warm_traits::ChangedArea;
+
+/// Maximale Blockgroesse fuer einen einzelnen `qemu-img dd`-Lesevorgang.
+const WARM_READ_CHUNK: u64 = 64 * 1024 * 1024;
+
+/// Erlaubte `createType`-Werte fuer heruntergeladene Delta-Deskriptoren.
+const DELTA_CREATE_TYPES: &[&str] = &[
+    "vmfssparse",
+    "sesparse",
+    "monolithicsparse",
+    "twogbmaxextentsparse",
+];
+
+/// Erlaubte Extent-Typen in Delta-Deskriptoren.
+const DELTA_EXTENT_KINDS: &[&str] = &["VMFSSPARSE", "SESPARSE", "SPARSE"];
+
+/// Sortiert, schneidet und verschmilzt ueberlappende oder angrenzende Bereiche.
+/// `max_gap` > 0 verbindet auch Bereiche mit kleiner Luecke (weniger `qemu-img`-Aufrufe).
+pub fn coalesce_extents(areas: &[ChangedArea], max_gap: u64) -> Vec<ChangedArea> {
+    let mut sorted: Vec<ChangedArea> = areas.iter().copied().filter(|a| a.length > 0).collect();
+    sorted.sort();
+    let mut out: Vec<ChangedArea> = Vec::with_capacity(sorted.len());
+    for a in sorted {
+        if let Some(last) = out.last_mut() {
+            if a.start <= last.end().saturating_add(max_gap) {
+                let end = last.end().max(a.end());
+                last.length = end - last.start;
+                continue;
+            }
+        }
+        out.push(a);
+    }
+    out
+}
+
+/// Beschraenkt Bereiche auf die Disk-Kapazitaet (CBT darf nie ueber das Disk-Ende hinaus schreiben).
+pub fn clamp_extents(areas: &[ChangedArea], capacity: u64) -> Vec<ChangedArea> {
+    areas
+        .iter()
+        .filter(|a| a.start < capacity)
+        .map(|a| ChangedArea {
+            start: a.start,
+            length: a.length.min(capacity - a.start),
+        })
+        .filter(|a| a.length > 0)
+        .collect()
+}
+
+pub fn total_extent_bytes(areas: &[ChangedArea]) -> u64 {
+    areas.iter().map(|a| a.length).sum()
+}
+
+/// Sequenznummer einer vSphere-changeId (`<uuid>/<seq>`), z.B. `52 de ... 4f/12` -> 12.
+pub fn change_id_sequence(change_id: &str) -> Option<u64> {
+    let (_, seq) = change_id.trim().rsplit_once('/')?;
+    seq.trim().parse().ok()
+}
+
+/// Gueltige changeId fuer Delta-Abfragen: nicht leer, nicht `*`, mit `/<seq>`-Suffix.
+pub fn is_valid_change_id(change_id: &str) -> bool {
+    let t = change_id.trim();
+    !t.is_empty()
+        && t != "*"
+        && !t.chars().any(|c| c.is_control() || c == '<' || c == '>')
+        && change_id_sequence(t).is_some()
+}
+
+/// Eine Extent-Zeile eines VMDK-Text-Deskriptors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DescriptorExtent {
+    pub access: String,
+    pub sectors: u64,
+    pub kind: String,
+    pub file: Option<String>,
+    pub offset: u64,
+}
+
+/// Liest `key=value` (Anfuehrungszeichen entfernt) aus einem Text-Deskriptor.
+pub fn descriptor_value(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let (k, v) = l.trim().split_once('=')?;
+        k.trim()
+            .eq_ignore_ascii_case(key)
+            .then(|| v.trim().trim_matches('"').to_string())
+    })
+}
+
+/// Parst alle Extent-Zeilen (`RW 2048 FLAT "x-flat.vmdk" 0`).
+pub fn parse_descriptor_extents(text: &str) -> Vec<DescriptorExtent> {
+    text.lines()
+        .filter_map(|l| {
+            let t = l.trim();
+            let upper = t.to_ascii_uppercase();
+            if !(upper.starts_with("RW ")
+                || upper.starts_with("RDONLY ")
+                || upper.starts_with("NOACCESS "))
+            {
+                return None;
+            }
+            let mut parts = t.split_whitespace();
+            let access = parts.next()?.to_string();
+            let sectors = parts.next()?.parse().ok()?;
+            let kind = parts.next()?.to_ascii_uppercase();
+            let file = extract_first_quoted(t).map(String::from);
+            let offset = t
+                .rsplit('"')
+                .next()
+                .and_then(|rest| rest.split_whitespace().next())
+                .and_then(|o| o.parse().ok())
+                .unwrap_or(0);
+            Some(DescriptorExtent {
+                access,
+                sectors,
+                kind,
+                file,
+                offset,
+            })
+        })
+        .collect()
+}
+
+fn ensure_text_descriptor(text: &str, what: &str) -> Result<(), RunnerError> {
+    if !text.contains("createType") {
+        return Err(RunnerError::coded(
+            MIG_SEC_VMDK_UNSAFE,
+            format!("{what}: kein VMDK-Text-Deskriptor."),
+            None,
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    let lower = text.to_ascii_lowercase();
+    if let Some(scheme) = FORBIDDEN_BACKING_SCHEMES
+        .iter()
+        .find(|s| lower.contains(*s))
+    {
+        return Err(RunnerError::coded(
+            MIG_SEC_VMDK_UNSAFE,
+            format!("{what} enthaelt verbotenes Schema '{scheme}'."),
+            None,
+            StatusCode::FORBIDDEN,
+        ));
+    }
+    Ok(())
+}
+
+/// Validiert einen heruntergeladenen Delta-Deskriptor und schreibt Parent-Hinweis und
+/// Extent-Dateinamen auf lokale, fest vorgegebene Namen um (kein Pfad aus der Quelle
+/// wird uebernommen, damit kein Traversal und kein Netzwerk-Backing moeglich ist).
+pub fn rewrite_delta_descriptor(
+    text: &str,
+    local_parent: &str,
+    local_extents: &[String],
+) -> Result<String, RunnerError> {
+    ensure_text_descriptor(text, "Delta-Deskriptor")?;
+    let create_type = descriptor_value(text, "createType")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !DELTA_CREATE_TYPES.contains(&create_type.as_str()) {
+        return Err(RunnerError::coded(
+            MIG_SEC_VMDK_UNSAFE,
+            format!("Delta-Deskriptor hat nicht unterstuetzten createType '{create_type}'."),
+            Some("Erwartet vmfsSparse oder seSparse (Snapshot-Delta).".into()),
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    if descriptor_value(text, "parentFileNameHint").is_none() {
+        return Err(RunnerError::coded(
+            MIG_SEC_VMDK_UNSAFE,
+            "Delta-Deskriptor ohne parentFileNameHint (keine Snapshot-Delta-Disk).",
+            None,
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    let extents = parse_descriptor_extents(text);
+    if extents.is_empty() || extents.len() != local_extents.len() {
+        return Err(RunnerError::coded(
+            MIG_SEC_VMDK_UNSAFE,
+            format!(
+                "Delta-Deskriptor: {} Extents, {} lokale Namen.",
+                extents.len(),
+                local_extents.len()
+            ),
+            None,
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    for name in local_extents
+        .iter()
+        .map(String::as_str)
+        .chain([local_parent])
+    {
+        if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+            return Err(RunnerError::coded(
+                MIG_SEC_VMDK_UNSAFE,
+                format!("Unsicherer lokaler Kettenname '{name}'."),
+                None,
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+    }
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut idx = 0usize;
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some((k, _)) = t.split_once('=') {
+            if k.trim().eq_ignore_ascii_case("parentFileNameHint") {
+                out.push_str(&format!("parentFileNameHint=\"{local_parent}\"\n"));
+                continue;
+            }
+        }
+        let upper = t.to_ascii_uppercase();
+        if upper.starts_with("RW ")
+            || upper.starts_with("RDONLY ")
+            || upper.starts_with("NOACCESS ")
+        {
+            let ext = &extents[idx];
+            if !DELTA_EXTENT_KINDS.contains(&ext.kind.as_str()) {
+                return Err(RunnerError::coded(
+                    MIG_SEC_VMDK_UNSAFE,
+                    format!("Delta-Extent-Typ '{}' wird nicht unterstuetzt.", ext.kind),
+                    None,
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            out.push_str(&format!(
+                "{} {} {} \"{}\"\n",
+                ext.access, ext.sectors, ext.kind, local_extents[idx]
+            ));
+            idx += 1;
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// Schreibt einen monolithicFlat-Deskriptor, der eine lokale RAW-Datei (gleiches Verzeichnis)
+/// als VMDK zugaenglich macht: Parent der lokalen Delta-Kette und Quelle fuer `convert`.
+pub fn write_flat_descriptor(
+    descriptor_path: &Path,
+    raw_file_name: &str,
+    size_bytes: u64,
+    cid: Option<&str>,
+) -> Result<(), RunnerError> {
+    if raw_file_name.contains('/') || raw_file_name.contains("..") || raw_file_name.is_empty() {
+        return Err(RunnerError::coded(
+            MIG_SEC_VMDK_UNSAFE,
+            format!("Unsicherer RAW-Dateiname '{raw_file_name}'."),
+            None,
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    if size_bytes % 512 != 0 {
+        return Err(RunnerError::coded(
+            MIG_CONV_FAILED,
+            format!("Disk-Groesse {size_bytes} ist kein Vielfaches von 512 Byte."),
+            None,
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    let cid = cid
+        .filter(|c| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_hexdigit()))
+        .unwrap_or("fffffffe");
+    let sectors = size_bytes / 512;
+    let text = format!(
+        "# Disk DescriptorFile\nversion=1\nCID={cid}\nparentCID=ffffffff\ncreateType=\"monolithicFlat\"\n\n# Extent description\nRW {sectors} FLAT \"{raw_file_name}\" 0\n\n# The Disk Data Base\n#DDB\n\nddb.virtualHWVersion = \"4\"\nddb.adapterType = \"lsilogic\"\n"
+    );
+    ensure_no_traversal_or_symlink(descriptor_path)?;
+    fs::write(descriptor_path, text)?;
+    Ok(())
+}
+
+/// Legt eine duenn belegte RAW-Datei der Zielgroesse an (bzw. passt die Groesse an).
+pub fn create_sparse_raw(path: &Path, size_bytes: u64) -> Result<(), RunnerError> {
+    ensure_no_traversal_or_symlink(path)?;
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)?;
+    f.set_len(size_bytes)?;
+    Ok(())
+}
+
+/// Schreibt `data` an `offset` in eine bestehende Datei (ohne Kuerzen).
+pub fn write_at(path: &Path, offset: u64, data: &[u8]) -> Result<(), RunnerError> {
+    use std::io::Write;
+    let mut f = fs::OpenOptions::new().write(true).open(path)?;
+    f.seek(SeekFrom::Start(offset))?;
+    f.write_all(data)?;
+    Ok(())
+}
+
+fn read_at(path: &Path, offset: u64, len: u64) -> Result<Vec<u8>, RunnerError> {
+    let mut f = File::open(path)?;
+    f.seek(SeekFrom::Start(offset))?;
+    let mut buf = vec![0u8; len as usize];
+    f.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+/// Pfad zu `qemu-img` (gleiche Suchreihenfolge wie die Capability-Erkennung).
+pub fn qemu_img_path() -> Option<PathBuf> {
+    find_binary(&["/usr/bin/qemu-img", "/usr/local/bin/qemu-img", "qemu-img"])
+}
+
+fn require_qemu_img_path() -> Result<PathBuf, RunnerError> {
+    qemu_img_path().ok_or_else(|| {
+        RunnerError::coded(
+            MIG_CONV_TOOL_MISSING,
+            "Das Werkzeug 'qemu-img' wurde auf diesem Host nicht gefunden.",
+            Some("Paket 'qemu-utils' installieren (z.B. apt install qemu-utils).".into()),
+            StatusCode::PRECONDITION_FAILED,
+        )
+    })
+}
+
+/// Groesste Zweierpotenz <= 1 MiB, die Start und Laenge teilt (mind. 512 Byte).
+fn dd_block_size(area: ChangedArea) -> Option<u64> {
+    if area.start % 512 != 0 || area.length % 512 != 0 || area.length == 0 {
+        return None;
+    }
+    let mut bs = 1024 * 1024u64;
+    while bs > 512 && (area.start % bs != 0 || area.length % bs != 0) {
+        bs /= 2;
+    }
+    Some(bs)
+}
+
+/// Teilt Bereiche in Stuecke von hoechstens `WARM_READ_CHUNK` Bytes.
+fn split_chunks(areas: &[ChangedArea]) -> Vec<ChangedArea> {
+    let mut out = Vec::new();
+    for a in areas {
+        let mut start = a.start;
+        let end = a.end();
+        while start < end {
+            let len = (end - start).min(WARM_READ_CHUNK);
+            out.push(ChangedArea { start, length: len });
+            start += len;
+        }
+    }
+    out
+}
+
+/// Liest einen Bereich aus einer lokalen VMDK-Kette ueber `qemu-img dd`.
+pub fn read_vmdk_chain_range(
+    chain_vmdk: &Path,
+    area: ChangedArea,
+    tmp_dir: &Path,
+) -> Result<Vec<u8>, RunnerError> {
+    let qemu = require_qemu_img_path()?;
+    let bs = dd_block_size(area).ok_or_else(|| {
+        RunnerError::coded(
+            MIG_CONV_FAILED,
+            format!(
+                "CBT-Bereich {}+{} ist nicht sektorausgerichtet.",
+                area.start, area.length
+            ),
+            None,
+            StatusCode::BAD_REQUEST,
+        )
+    })?;
+    let tmp = tmp_dir.join(format!(
+        "warm-read-{}-{}.part",
+        area.start,
+        uuid::Uuid::new_v4().simple()
+    ));
+    let out = Command::new(&qemu)
+        .arg("dd")
+        .arg("-f")
+        .arg("vmdk")
+        .arg("-O")
+        .arg("raw")
+        .arg(format!("bs={bs}"))
+        .arg(format!("skip={}", area.start / bs))
+        // qemu-img dd zaehlt `count` ab Imagebeginn (inkl. `skip`), nicht ab dem Skip-Offset.
+        .arg(format!("count={}", area.end() / bs))
+        .arg(format!("if={}", chain_vmdk.display()))
+        .arg(format!("of={}", tmp.display()))
+        .output()?;
+    if !out.status.success() {
+        let _ = fs::remove_file(&tmp);
+        return Err(RunnerError::coded(
+            MIG_CONV_FAILED,
+            format!(
+                "qemu-img dd aus Delta-Kette fehlgeschlagen: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            Some("Heruntergeladene Delta-Disk und lokale Kette pruefen.".into()),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ));
+    }
+    let data = read_at(&tmp, 0, area.length);
+    let _ = fs::remove_file(&tmp);
+    data
+}
+
+/// Indizes fuer Stichproben, gleichmaessig ueber die Bereiche verteilt.
+fn sample_indices(n: usize, samples: usize) -> Vec<usize> {
+    if n == 0 || samples == 0 {
+        return Vec::new();
+    }
+    let k = samples.min(n);
+    let mut idx: Vec<usize> = (0..k).map(|i| i * n / k).collect();
+    idx.push(n - 1);
+    idx.sort_unstable();
+    idx.dedup();
+    idx
+}
+
+fn sample_mismatch(start: u64) -> RunnerError {
+    RunnerError::coded(
+        "MIG-WARM-PATCH-VERIFY-FAILED",
+        format!("Stichprobe nach Delta-Patch bei Offset {start} weicht von der Quelle ab."),
+        Some("Staging verwerfen und Warm-Lauf bzw. Cold-Migration neu starten.".into()),
+        StatusCode::INTERNAL_SERVER_ERROR,
+    )
+}
+
+/// Patcht die per CBT gemeldeten Bereiche aus einer lokalen VMDK-Kette in die Staging-RAW.
+/// Jeder Bereich wird vollstaendig gelesen, bevor geschrieben wird: die RAW ist zugleich
+/// unterstes Glied der Kette, unbelegte Grains liefern also unveraenderte Daten zurueck.
+/// Liefert die Anzahl gepatchter Bytes.
+pub fn patch_raw_from_vmdk_chain(
+    chain_vmdk: &Path,
+    raw_target: &Path,
+    areas: &[ChangedArea],
+    tmp_dir: &Path,
+    verify_samples: usize,
+) -> Result<u64, RunnerError> {
+    let chunks = split_chunks(areas);
+    let mut written = 0u64;
+    for c in &chunks {
+        let data = read_vmdk_chain_range(chain_vmdk, *c, tmp_dir)?;
+        write_at(raw_target, c.start, &data)?;
+        written += data.len() as u64;
+    }
+    File::open(raw_target)?.sync_all()?;
+    for i in sample_indices(chunks.len(), verify_samples) {
+        let c = chunks[i];
+        let window = ChangedArea {
+            start: c.start,
+            length: c.length.min(64 * 1024),
+        };
+        let expected = read_vmdk_chain_range(chain_vmdk, window, tmp_dir)?;
+        if read_at(raw_target, window.start, window.length)? != expected {
+            return Err(sample_mismatch(window.start));
+        }
+    }
+    Ok(written)
+}
+
+/// Kopiert nur die CBT-Bereiche aus einer vollstaendigen RAW (Fallback ueber ExportSnapshot).
+pub fn patch_raw_from_raw(
+    source_raw: &Path,
+    raw_target: &Path,
+    areas: &[ChangedArea],
+    verify_samples: usize,
+) -> Result<u64, RunnerError> {
+    let chunks = split_chunks(areas);
+    let mut written = 0u64;
+    for c in &chunks {
+        let data = read_at(source_raw, c.start, c.length)?;
+        write_at(raw_target, c.start, &data)?;
+        written += data.len() as u64;
+    }
+    File::open(raw_target)?.sync_all()?;
+    for i in sample_indices(chunks.len(), verify_samples) {
+        let c = chunks[i];
+        let len = c.length.min(64 * 1024);
+        if read_at(source_raw, c.start, len)? != read_at(raw_target, c.start, len)? {
+            return Err(sample_mismatch(c.start));
+        }
+    }
+    Ok(written)
+}
+
+/// Konvertiert eine verifizierte Staging-VMDK (z.B. streamOptimized aus ExportSnapshot) nach RAW.
+pub fn convert_vmdk_to_raw(
+    source_vmdk: &Path,
+    target_raw: &Path,
+    staging_root: &Path,
+) -> Result<(), RunnerError> {
+    inspect_vmdk_safety(source_vmdk, Some(staging_root))?;
+    ensure_no_traversal_or_symlink(target_raw)?;
+    let qemu = require_qemu_img_path()?;
+    let partial = PathBuf::from(format!("{}.partial", target_raw.display()));
+    let out = Command::new(&qemu)
+        .arg("convert")
+        .arg("-f")
+        .arg("vmdk")
+        .arg("-O")
+        .arg("raw")
+        .arg(source_vmdk)
+        .arg(&partial)
+        .output()?;
+    if !out.status.success() {
+        let _ = fs::remove_file(&partial);
+        return Err(RunnerError::coded(
+            MIG_CONV_FAILED,
+            format!(
+                "qemu-img convert (VMDK -> RAW-Staging) fehlgeschlagen: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            None,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ));
+    }
+    fs::rename(&partial, target_raw)?;
+    Ok(())
+}
+
+/// Prueft eine Staging-RAW: lesbar fuer `qemu-img info -f raw` und exakt `expected_size` gross.
+pub fn verify_raw_image(path: &Path, expected_size: u64) -> Result<(), RunnerError> {
+    let qemu = require_qemu_img_path()?;
+    let out = Command::new(&qemu)
+        .arg("info")
+        .arg("--output=json")
+        .arg("-f")
+        .arg("raw")
+        .arg(path)
+        .output()?;
+    if !out.status.success() {
+        return Err(RunnerError::coded(
+            MIG_CONV_FAILED,
+            format!(
+                "qemu-img info (Staging-RAW) fehlgeschlagen: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            None,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ));
+    }
+    let parsed: Value = serde_json::from_slice(&out.stdout)?;
+    let size = parsed
+        .get("virtual-size")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if size != expected_size {
+        return Err(RunnerError::coded(
+            "MIG-WARM-PATCH-VERIFY-FAILED",
+            format!(
+                "Staging-RAW '{}' hat {size} Bytes, erwartet {expected_size}.",
+                path.display()
+            ),
+            None,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod warm_tests {
+    use super::*;
+
+    fn a(start: u64, length: u64) -> ChangedArea {
+        ChangedArea { start, length }
+    }
+
+    #[test]
+    fn coalesce_merges_overlaps_and_adjacent() {
+        let got = coalesce_extents(
+            &[
+                a(4096, 4096),
+                a(0, 4096),
+                a(10_000, 0),
+                a(6000, 4000),
+                a(65536, 512),
+            ],
+            0,
+        );
+        assert_eq!(got, vec![a(0, 10_000), a(65536, 512)]);
+        let gapped = coalesce_extents(&[a(0, 512), a(1024, 512)], 512);
+        assert_eq!(gapped, vec![a(0, 1536)]);
+        assert!(coalesce_extents(&[], 0).is_empty());
+    }
+
+    #[test]
+    fn clamp_and_total() {
+        let got = clamp_extents(&[a(0, 100), a(900, 400), a(2000, 10)], 1000);
+        assert_eq!(got, vec![a(0, 100), a(900, 100)]);
+        assert_eq!(total_extent_bytes(&got), 200);
+    }
+
+    #[test]
+    fn change_id_handling() {
+        assert_eq!(
+            change_id_sequence("52 de 7a 4f 11 22 33 44-55 66 77 88 99 aa bb cc/12"),
+            Some(12)
+        );
+        assert!(is_valid_change_id("52 aa/3"));
+        assert!(!is_valid_change_id("*"));
+        assert!(!is_valid_change_id(""));
+        assert!(!is_valid_change_id("52 aa"));
+        assert!(!is_valid_change_id("52<x>/1"));
+    }
+
+    #[test]
+    fn dd_block_size_alignment() {
+        assert_eq!(dd_block_size(a(0, 2 * 1024 * 1024)), Some(1024 * 1024));
+        assert_eq!(dd_block_size(a(65536, 65536)), Some(65536));
+        assert_eq!(dd_block_size(a(512, 1024)), Some(512));
+        assert_eq!(dd_block_size(a(100, 512)), None);
+    }
+
+    #[test]
+    fn delta_descriptor_rewrite_is_strict() {
+        let esxi = "# Disk DescriptorFile\nversion=1\nCID=aaaa\nparentCID=bbbb\ncreateType=\"seSparse\"\nparentFileNameHint=\"/vmfs/volumes/uuid/vm/vm.vmdk\"\n# Extent description\nRW 2048 SESPARSE \"vm-000001-sesparse.vmdk\"\n";
+        let out = rewrite_delta_descriptor(esxi, "base.vmdk", &["d-x0.vmdk".to_string()]).unwrap();
+        assert!(out.contains("parentFileNameHint=\"base.vmdk\""));
+        assert!(out.contains("RW 2048 SESPARSE \"d-x0.vmdk\""));
+        assert!(!out.contains("/vmfs/"));
+        assert_eq!(descriptor_value(esxi, "parentCID").as_deref(), Some("bbbb"));
+
+        let flat = "createType=\"vmfs\"\nRW 2048 VMFS \"vm-flat.vmdk\"\n";
+        assert!(rewrite_delta_descriptor(flat, "b.vmdk", &["x".into()]).is_err());
+        let net = esxi.replace("vm-000001-sesparse.vmdk", "nbd://evil/x");
+        assert!(rewrite_delta_descriptor(&net, "b.vmdk", &["x".into()]).is_err());
+        assert!(rewrite_delta_descriptor(esxi, "../b.vmdk", &["x".into()]).is_err());
+        let ext = parse_descriptor_extents(
+            "RW 100 FLAT \"a-flat.vmdk\" 0\nRW 50 FLAT \"b-flat.vmdk\" 7\n",
+        );
+        assert_eq!(ext.len(), 2);
+        assert_eq!(ext[1].offset, 7);
+        assert_eq!(ext[1].file.as_deref(), Some("b-flat.vmdk"));
+    }
 }

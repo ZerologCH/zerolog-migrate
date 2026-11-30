@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+use crate::cluster::{
+    ClusterPlacementConfig, CutoverPlanningSettings, HaPolicy, PlacementRule, VmHaSettings,
+};
+
 fn default_true() -> bool {
     true
 }
@@ -63,6 +67,18 @@ pub struct MigrationPlan {
     pub vms: Vec<VmPlan>,
     #[serde(default)]
     pub diagnostics: Vec<Diagnostic>,
+    /// Phase 3: Ziel-Cluster fuer den N+1-Placement-Solver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_placement: Option<ClusterPlacementConfig>,
+    /// Phase 3: Affinity-/Anti-Affinity-Regeln (DRS, RVTools oder manuell).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placement_rules: Vec<PlacementRule>,
+    /// Phase 3: Quell-HA/DRS-Zustand und PVE-HA-Uebersetzungsoptionen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ha_policy: Option<HaPolicy>,
+    /// Phase 3: Parameter der Cutover-/Wellenplanung.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutover_planning: Option<CutoverPlanningSettings>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -545,6 +561,9 @@ pub enum EfiPolicy {
     #[default]
     None,
     PreserveUefiNoSecureBoot,
+    /// UEFI mit Secure Boot: OVMF-EFI-Disk mit vorinstallierten Microsoft-Schluesseln
+    /// (`pre-enrolled-keys=1`), z. B. fuer Windows Server 2022/2025 und Windows 11.
+    PreserveUefiSecureBoot,
     ManualReview,
 }
 
@@ -564,6 +583,74 @@ pub enum GuestAdaptationPolicy {
     EmulatedFallback,
     VirtioVerifiedDrivers,
     LinuxInitramfsPolicy,
+    /// Windows mit im Gast vorinstallierten VirtIO-Treibern (Driver Store), aber ohne
+    /// Boot-Start-Eintrag fuer `vioscsi`. Keine Host-Werkzeuge noetig; der Runner aktiviert
+    /// die Treiber zweiphasig (Boot von SATA mit VirtIO-Dummy-Disk, dann Umzug nach SCSI).
+    VirtioPreinstalledDrivers,
+}
+
+fn default_activation_timeout_seconds() -> u64 {
+    600
+}
+
+fn default_activation_settle_seconds() -> u64 {
+    60
+}
+
+fn default_activation_fallback_seconds() -> u64 {
+    300
+}
+
+fn default_activation_shutdown_timeout_seconds() -> u64 {
+    300
+}
+
+fn default_activation_poll_interval_ms() -> u64 {
+    5000
+}
+
+/// Zweiphasige VirtIO-Treiberaktivierung fuer Windows (`virtio_preinstalled_drivers`).
+///
+/// Phase 1 bootet die Ziel-VM isoliert von SATA mit einer temporaeren 1-GiB-Dummy-Disk am
+/// virtio-scsi-Controller und VirtIO-NICs, damit Windows `vioscsi`/`netkvm` per PnP bindet
+/// und als Boot-Start eintraegt. Phase 2 faehrt per ACPI herunter, haengt die Boot-Disk von
+/// `sataX` nach `scsiX` um und entfernt die Dummy-Disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VirtioActivationSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Maximale Zeit, in der der QEMU Guest Agent gepingt wird (0 = kein Agent-Polling).
+    #[serde(default = "default_activation_timeout_seconds")]
+    pub activation_timeout_seconds: u64,
+    /// Wartezeit nach erstem Agent-Ping, damit PnP die VirtIO-Treiber bindet.
+    #[serde(default = "default_activation_settle_seconds")]
+    pub activation_settle_seconds: u64,
+    /// Feste Wartezeit, wenn der Agent nie antwortet (zeitbasierte Aktivierung, Warnung).
+    #[serde(default = "default_activation_fallback_seconds")]
+    pub activation_fallback_seconds: u64,
+    /// ACPI-Shutdown-Frist; danach Abbruch ohne Hard-Stop.
+    #[serde(default = "default_activation_shutdown_timeout_seconds")]
+    pub shutdown_timeout_seconds: u64,
+    #[serde(default = "default_activation_poll_interval_ms")]
+    pub poll_interval_ms: u64,
+    /// `agent: 1` setzen (virtio-serial fuer qemu-ga); ohne Agent im Gast harmlos.
+    #[serde(default = "default_true")]
+    pub guest_agent: bool,
+}
+
+impl Default for VirtioActivationSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            activation_timeout_seconds: default_activation_timeout_seconds(),
+            activation_settle_seconds: default_activation_settle_seconds(),
+            activation_fallback_seconds: default_activation_fallback_seconds(),
+            shutdown_timeout_seconds: default_activation_shutdown_timeout_seconds(),
+            poll_interval_ms: default_activation_poll_interval_ms(),
+            guest_agent: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -661,6 +748,26 @@ pub struct VmTargetConfig {
     pub disk_overrides: Vec<DiskOverride>,
     #[serde(default)]
     pub nic_overrides: Vec<NicOverride>,
+    /// Nur fuer `virtio_preinstalled_drivers` (Windows); fehlt = Standardwerte, aktiv.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtio_activation: Option<VirtioActivationSettings>,
+}
+
+impl VmTargetConfig {
+    /// Wirksame Aktivierungseinstellungen, falls die zweiphasige Aktivierung fuer diese
+    /// Windows-VM laeuft (`virtio_preinstalled_drivers` und nicht abgeschaltet).
+    pub fn effective_virtio_activation(
+        &self,
+        guest_os_family: GuestOsFamily,
+    ) -> Option<VirtioActivationSettings> {
+        if guest_os_family != GuestOsFamily::Windows
+            || self.guest_adaptation_policy != GuestAdaptationPolicy::VirtioPreinstalledDrivers
+        {
+            return None;
+        }
+        let settings = self.virtio_activation.clone().unwrap_or_default();
+        settings.enabled.then_some(settings)
+    }
 }
 
 impl Default for VmTargetConfig {
@@ -681,6 +788,7 @@ impl Default for VmTargetConfig {
             health_checks: Vec::new(),
             disk_overrides: Vec::new(),
             nic_overrides: Vec::new(),
+            virtio_activation: None,
         }
     }
 }
@@ -756,6 +864,12 @@ pub struct VmPlan {
     pub ha_automation_active: Option<bool>,
     #[serde(default)]
     pub special_workload: SpecialWorkload,
+    /// Phase 3: vSphere-HA-Einstellungen der VM.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ha: Option<VmHaSettings>,
+    /// Phase 3: Changed Block Tracking (`config.changeTrackingEnabled`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_tracking_enabled: Option<bool>,
     pub disks: Vec<SourceDisk>,
     pub nics: Vec<SourceNic>,
     #[serde(default)]
@@ -878,6 +992,9 @@ pub struct GeneratedConfigs {
     pub network_interfaces_proposed: String,
     pub network_interfaces_diff: String,
     pub warnings: Vec<Diagnostic>,
+    /// Phase 3: `ha-manager`-Skript, nur wenn HA-Richtlinie oder Platzierungsregeln im Plan stehen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ha_script: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

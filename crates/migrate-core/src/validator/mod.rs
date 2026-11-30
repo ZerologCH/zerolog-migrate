@@ -5,19 +5,20 @@ use crate::diagnostics::{
     self, MIG_BACKUP_DISABLED, MIG_BACKUP_TARGET_MISSING, MIG_CAP_DISK_SIZE_UNKNOWN,
     MIG_CAP_NODE_CPU_OVERCOMMIT, MIG_CAP_NODE_RAM_INSUFFICIENT, MIG_CAP_STORAGE_INSUFFICIENT,
     MIG_CAP_STORAGE_UNKNOWN, MIG_CAP_THIN_OVERCOMMIT, MIG_DEP_CYCLE, MIG_DEP_UNKNOWN_REF,
-    MIG_DEP_UNSELECTED_REF, MIG_MODE_WARM_UNSUPPORTED, MIG_NET_BRIDGE_MISSING,
-    MIG_NET_BRIDGE_NOT_ON_NODE, MIG_NET_MAC_COLLISION, MIG_NET_MANAGEMENT_BRIDGE,
-    MIG_NET_MTU_MISMATCH, MIG_NET_TRUNK_UNSUPPORTED, MIG_NET_UNMAPPED, MIG_NET_VLAN_UNSUPPORTED,
-    MIG_PLAN_INVALID_SETTINGS, MIG_PLAN_NO_QUORUM, MIG_PLAN_NO_SELECTED_VMS, MIG_SRC_FREE_ESXI,
-    MIG_SRC_UNVERIFIED_VERSION, MIG_STOR_CONTENT_UNSUPPORTED, MIG_STOR_DENYLISTED,
-    MIG_STOR_FORMAT_UNSUPPORTED, MIG_STOR_MISSING, MIG_STOR_NOT_ALLOWLISTED, MIG_STOR_NOT_ON_NODE,
-    MIG_STOR_UNMAPPED, MIG_VM_BITLOCKER, MIG_VM_DISK_MULTIWRITER, MIG_VM_DISK_RDM,
-    MIG_VM_DISK_SHARED, MIG_VM_ENCRYPTED, MIG_VM_EXTERNAL_BACKING, MIG_VM_FIRMWARE_UNKNOWN,
-    MIG_VM_HA_ACTIVE, MIG_VM_ISO_ATTACHED, MIG_VM_ISO_OMITTED_ON_TARGET, MIG_VM_NODE_MISSING,
-    MIG_VM_NODE_OFFLINE, MIG_VM_OS_UNKNOWN, MIG_VM_PCI_PASSTHROUGH, MIG_VM_SECURE_BOOT,
-    MIG_VM_SNAPSHOTS_PRESENT, MIG_VM_SPECIAL_WORKLOAD, MIG_VM_SUSPENDED, MIG_VM_TPM_PRESENT,
-    MIG_VM_USB_PASSTHROUGH, MIG_VM_VGPU_UNSUPPORTED, MIG_VM_VMID_COLLISION, MIG_VM_VMID_INVALID,
-    MIG_VM_WINDOWS_VIRTIO_UNVERIFIED,
+    MIG_DEP_UNSELECTED_REF, MIG_MODE_WARM_CBT_DISABLED, MIG_MODE_WARM_UNSUPPORTED,
+    MIG_NET_BRIDGE_MISSING, MIG_NET_BRIDGE_NOT_ON_NODE, MIG_NET_MAC_COLLISION,
+    MIG_NET_MANAGEMENT_BRIDGE, MIG_NET_MTU_MISMATCH, MIG_NET_TRUNK_UNSUPPORTED, MIG_NET_UNMAPPED,
+    MIG_NET_VLAN_UNSUPPORTED, MIG_PLAN_INVALID_SETTINGS, MIG_PLAN_NO_QUORUM,
+    MIG_PLAN_NO_SELECTED_VMS, MIG_SRC_FREE_ESXI, MIG_SRC_UNVERIFIED_VERSION,
+    MIG_STOR_CONTENT_UNSUPPORTED, MIG_STOR_DENYLISTED, MIG_STOR_FORMAT_UNSUPPORTED,
+    MIG_STOR_MISSING, MIG_STOR_NOT_ALLOWLISTED, MIG_STOR_NOT_ON_NODE, MIG_STOR_UNMAPPED,
+    MIG_VM_BITLOCKER, MIG_VM_DISK_MULTIWRITER, MIG_VM_DISK_RDM, MIG_VM_DISK_SHARED,
+    MIG_VM_ENCRYPTED, MIG_VM_EXTERNAL_BACKING, MIG_VM_FIRMWARE_UNKNOWN, MIG_VM_HA_ACTIVE,
+    MIG_VM_ISO_ATTACHED, MIG_VM_ISO_OMITTED_ON_TARGET, MIG_VM_NODE_MISSING, MIG_VM_NODE_OFFLINE,
+    MIG_VM_OS_UNKNOWN, MIG_VM_PCI_PASSTHROUGH, MIG_VM_SECURE_BOOT, MIG_VM_SNAPSHOTS_PRESENT,
+    MIG_VM_SPECIAL_WORKLOAD, MIG_VM_SUSPENDED, MIG_VM_TPM_PRESENT, MIG_VM_USB_PASSTHROUGH,
+    MIG_VM_VGPU_UNSUPPORTED, MIG_VM_VMID_COLLISION, MIG_VM_VMID_INVALID,
+    MIG_VM_WINDOWS_VIRTIO_PREINSTALLED, MIG_VM_WINDOWS_VIRTIO_UNVERIFIED,
 };
 use crate::models::{
     CapacityReport, Diagnostic, DiagnosticSeverity, DiskFormat, EfiPolicy, ExecutionMode,
@@ -495,6 +496,16 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
         });
     }
 
+    // Phase 3: Platzierung/N+1 nur pruefen, wenn ein Ziel-Cluster modelliert ist.
+    if plan.cluster_placement.is_some() {
+        let placement = crate::cluster::placement::solve_placement(plan);
+        for d in placement.diagnostics {
+            if !diags.contains(&d) {
+                diags.push(d);
+            }
+        }
+    }
+
     let blocker_count = diags
         .iter()
         .filter(|d| d.severity == DiagnosticSeverity::Blocker)
@@ -564,25 +575,36 @@ fn validate_plan_settings_and_source(plan: &MigrationPlan, diags: &mut Vec<Diagn
     }
 
     if s.mode == ExecutionMode::Warm {
-        let has_cbt = plan
-            .source
-            .capabilities
-            .iter()
-            .any(|c| c.eq_ignore_ascii_case("cbt_verified"));
-        let has_vddk = plan
-            .source
-            .capabilities
-            .iter()
-            .any(|c| c.eq_ignore_ascii_case("vddk_available"));
-        if !(has_cbt && has_vddk) {
+        // Warm (CBT + Snapshots) laeuft ueber die live VMware-Anbindung des Runners; Offline-
+        // Importe (RVTools, VMX) haben keinen Zugriff auf die Quelle.
+        let live_source = matches!(
+            plan.source.provider_type,
+            SourceProviderType::VmwareVcenter | SourceProviderType::VmwareEsxi
+        );
+        if !live_source {
             diags.push(diagnostics::blocker(
                 MIG_MODE_WARM_UNSUPPORTED,
                 plan.plan_id.clone(),
                 "plan",
-                "Warm-Migration ist blockiert: verifiziertes CBT und VDDK sind nicht verfuegbar.",
-                "Warm-Migration erfordert nachgewiesene CBT- und VDDK-Unterstuetzung auf Quelle und Runner.",
-                "Migrationsmodus auf 'cold' umstellen (empfohlener, verifizierter MVP-Pfad).",
+                "Warm-Migration ist mit dieser Quelle nicht moeglich: sie benoetigt eine Live-Verbindung zu vCenter oder ESXi.",
+                "Bei Offline-Importen (RVTools, VMX) kann der Runner weder CBT abfragen noch Snapshots anlegen.",
+                "Quelle als vCenter/ESXi anbinden oder den Migrationsmodus auf 'cold' umstellen.",
             ));
+        }
+        for vm in plan.vms.iter().filter(|v| v.selected) {
+            if vm.change_tracking_enabled == Some(false) {
+                diags.push(diagnostics::warning(
+                    MIG_MODE_WARM_CBT_DISABLED,
+                    vm.stable_id.clone(),
+                    "vm",
+                    format!(
+                        "CBT deaktiviert fuer VM '{}': Runner aktiviert CBT beim Pre-Copy oder faellt auf Cold zurueck.",
+                        vm.name
+                    ),
+                    "Changed Block Tracking ist an der VM ausgeschaltet; ohne CBT gibt es keine Delta-Synchronisation.",
+                    "CBT an der VM aktivieren (ein Neustart oder Stun/Unstun ist noetig) oder die VM bewusst per Cold migrieren.",
+                ));
+            }
         }
     }
 
@@ -1184,7 +1206,7 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                     vm.name
                 ),
                 "Fuer UEFI/Secure-Boot-VMs muss explizit eine EFI-Disk- und Secure-Boot-Strategie gewaehlt werden.",
-                "efi_policy auf 'preserve_uefi_no_secure_boot' oder 'manual_review' setzen.",
+                "efi_policy auf 'preserve_uefi_secure_boot' (OVMF mit Microsoft-Schluesseln), 'preserve_uefi_no_secure_boot' oder 'manual_review' setzen.",
             ));
         } else {
             diags.push(diagnostics::warning(
@@ -1246,10 +1268,41 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                 .iter()
                 .any(|n| n.model == TargetNicModel::Virtio);
 
-        if uses_virtio_override
-            && vm.target_config.guest_adaptation_policy
-                != GuestAdaptationPolicy::VirtioVerifiedDrivers
-        {
+        let policy = vm.target_config.guest_adaptation_policy;
+        if policy == GuestAdaptationPolicy::VirtioPreinstalledDrivers {
+            // Keine Host-Werkzeuge noetig: der Runner aktiviert die vorinstallierten Treiber
+            // zweiphasig. `virtio_verified_drivers` bleibt davon unberuehrt.
+            let activation = vm
+                .target_config
+                .effective_virtio_activation(vm.guest_os_family);
+            let (reason, remediation) = match activation {
+                Some(a) => (
+                    format!(
+                        "Zweiphasige Aktivierung: Phase 1 bootet isoliert von SATA mit temporaerer 1-GiB-Dummy-Disk an virtio-scsi-single und VirtIO-NICs, damit Windows vioscsi/netkvm per PnP bindet (Agent-Ping bis {} s, danach {} s Wartezeit; ohne Agent zeitbasiert {} s). Phase 2: ACPI-Shutdown (max. {} s, kein Hard-Stop), Boot-Disk von sata nach scsi umhaengen, Dummy-Disk entfernen, Boot-Reihenfolge scsi0.",
+                        a.activation_timeout_seconds,
+                        a.activation_settle_seconds,
+                        a.activation_fallback_seconds,
+                        a.shutdown_timeout_seconds
+                    ),
+                    "VirtIO-Treiber (mindestens vioscsi und netkvm, z. B. per 'pnputil /add-driver <inf> /install') vorab im Windows-Gast installieren; optional qemu-ga fuer eine agentgestuetzte statt zeitbasierte Aktivierung. Ohne Treiber im Driver Store 'emulated_fallback' waehlen.".to_string(),
+                ),
+                None => (
+                    "Zweiphasige Aktivierung ist abgeschaltet: die Boot-Disk wird direkt an virtio-scsi angeschlossen. Ohne Boot-Start-Eintrag fuer vioscsi endet der Start mit INACCESSIBLE_BOOT_DEVICE.".to_string(),
+                    "virtio_activation.enabled=true lassen, ausser vioscsi ist im Gast bereits als Boot-Start-Treiber eingetragen (HKLM\\SYSTEM\\CurrentControlSet\\Services\\vioscsi, Start=0).".to_string(),
+                ),
+            };
+            diags.push(diagnostics::warning(
+                MIG_VM_WINDOWS_VIRTIO_PREINSTALLED,
+                vm.stable_id.clone(),
+                "vm",
+                format!(
+                    "Windows-VM '{}' nutzt vorinstallierte VirtIO-Treiber (virtio_preinstalled_drivers).",
+                    vm.name
+                ),
+                reason,
+                remediation,
+            ));
+        } else if uses_virtio_override && policy != GuestAdaptationPolicy::VirtioVerifiedDrivers {
             diags.push(diagnostics::warning(
                 MIG_VM_WINDOWS_VIRTIO_UNVERIFIED,
                 vm.stable_id.clone(),
@@ -1259,9 +1312,9 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                     vm.name
                 ),
                 "Ohne vorinstallierte VirtIO-Storage-Treiber bricht Windows beim Boot mit INACCESSIBLE_BOOT_DEVICE ab.",
-                "VirtIO-Treiber vorab im Windows-Gast installieren und guest_adaptation_policy='virtio_verified_drivers' setzen, oder 'emulated_fallback' (SATA/e1000e) waehlen.",
+                "VirtIO-Treiber vorab im Windows-Gast installieren und guest_adaptation_policy='virtio_preinstalled_drivers' (zweiphasige Aktivierung) oder 'virtio_verified_drivers' setzen, oder 'emulated_fallback' (SATA/e1000e) waehlen.",
             ));
-        } else if vm.target_config.guest_adaptation_policy == GuestAdaptationPolicy::None {
+        } else if policy == GuestAdaptationPolicy::None {
             diags.push(diagnostics::warning(
                 MIG_VM_WINDOWS_VIRTIO_UNVERIFIED,
                 vm.stable_id.clone(),
@@ -1270,7 +1323,7 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                     "Fuer Windows-VM '{}' ist noch keine Gastanpassungs-Policy festgelegt.",
                     vm.name
                 ),
-                "Fuer sicheren ersten Start auf Proxmox sollte entweder 'emulated_fallback' oder 'virtio_verified_drivers' gewaehlt werden.",
+                "Fuer sicheren ersten Start auf Proxmox sollte 'emulated_fallback', 'virtio_preinstalled_drivers' oder 'virtio_verified_drivers' gewaehlt werden.",
                 "Passende guest_adaptation_policy fuer Windows konfigurieren.",
             ));
         }

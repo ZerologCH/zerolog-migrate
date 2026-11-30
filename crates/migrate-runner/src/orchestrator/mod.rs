@@ -22,19 +22,29 @@ use crate::error::{
     RunnerError, MIG_BACKUP_SKIP_REQUIRED, MIG_BACKUP_VERIFY_FAILED, MIG_ORCH_INVALID_STATE,
     MIG_ORCH_PLAN_DRIFT, MIG_ORCH_RECOVERY_REQUIRED, MIG_ROLLBACK_CONFIRM_REQUIRED,
     MIG_ROLLBACK_PROD_BLOCKED, MIG_SRC_STILL_RUNNING, MIG_TGT_ISOLATION_UNVERIFIED,
-    MIG_TGT_TASK_FAILED, MIG_TGT_VMID_FOREIGN,
+    MIG_TGT_TASK_FAILED, MIG_TGT_VMID_FOREIGN, MIG_WIN_VIRTIO_ACTIVATION_DUMMY_LEFT,
+    MIG_WIN_VIRTIO_ACTIVATION_TIME_BASED,
 };
 use crate::providers::traits::{
-    AttachDiskSpec, BackupBackend, BackupSourceDisk, BackupWriteRequest, ConversionRequest,
-    Converter, CreateVmSpec, GuestAdaptationRequest, ImportDiskSpec, SourceControl, SourceExport,
-    SourceInventory, TargetInventory, TargetNicSpec, TargetProvisioning, TargetTaskStatus,
-    VmConfigPatch, VmidCheckResult,
+    pve_volume_id, AttachDiskSpec, BackupBackend, BackupSourceDisk, BackupWriteRequest,
+    ConversionRequest, Converter, CreateVmSpec, DummyDiskSpec, GuestAdaptationRequest,
+    ImportDiskSpec, SourceControl, SourceExport, SourceInventory, TargetInventory, TargetNicSpec,
+    TargetProvisioning, TargetTaskStatus, VmConfigPatch, VmidCheckResult,
 };
 use crate::security::StoragePathGuard;
 use crate::state::{IntentStatus, StateStore, VmJobRecord};
 use crate::transport::stream_disk_to_staging;
 
-/// Explizite Zustandsmaschine pro Job und VM (26 Zustaende, ADR-0003).
+pub mod virtio_activation;
+pub mod warm;
+
+pub use virtio_activation::{
+    run_virtio_activation, DiskSlotMove, VirtioActivationParams, VirtioActivationPhase,
+    VirtioActivationState,
+};
+pub use warm::{WarmCleanupReport, WarmOptions, WarmRuntimeState};
+
+/// Explizite Zustandsmaschine pro Job und VM (26 Zustaende, ADR-0003, plus 3 Warm-Zustaende M5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum VmPhase {
@@ -43,6 +53,12 @@ pub enum VmPhase {
     AwaitingApproval,
     Queued,
     Preflight,
+    /// Warm: CBT pruefen/aktivieren, Basis-Snapshot, Voll-Pre-Copy bei laufender Quelle.
+    WarmPrecopy,
+    /// Warm: Delta-Runde(n) ueber CBT bei laufender Quelle.
+    WarmDeltaSync,
+    /// Warm: Downtime-Fenster (Shutdown, letztes Delta, Snapshot-Konsolidierung).
+    WarmCutover,
     Shutdown,
     Export,
     Backup,
@@ -74,6 +90,9 @@ impl VmPhase {
             Self::AwaitingApproval => "AWAITING_APPROVAL",
             Self::Queued => "QUEUED",
             Self::Preflight => "PREFLIGHT",
+            Self::WarmPrecopy => "WARM_PRECOPY",
+            Self::WarmDeltaSync => "WARM_DELTA_SYNC",
+            Self::WarmCutover => "WARM_CUTOVER",
             Self::Shutdown => "SHUTDOWN",
             Self::Export => "EXPORT",
             Self::Backup => "BACKUP",
@@ -105,6 +124,9 @@ impl VmPhase {
             "AWAITING_APPROVAL" => Self::AwaitingApproval,
             "QUEUED" => Self::Queued,
             "PREFLIGHT" => Self::Preflight,
+            "WARM_PRECOPY" => Self::WarmPrecopy,
+            "WARM_DELTA_SYNC" => Self::WarmDeltaSync,
+            "WARM_CUTOVER" => Self::WarmCutover,
             "SHUTDOWN" => Self::Shutdown,
             "EXPORT" => Self::Export,
             "BACKUP" => Self::Backup,
@@ -137,6 +159,9 @@ impl VmPhase {
             Self::Validated | Self::AwaitingApproval => 2.0,
             Self::Queued => 5.0,
             Self::Preflight => 10.0,
+            Self::WarmPrecopy => 20.0,
+            Self::WarmDeltaSync => 28.0,
+            Self::WarmCutover => 32.0,
             Self::Shutdown => 15.0,
             Self::Export => 35.0,
             Self::Backup => 50.0,
@@ -257,6 +282,12 @@ pub struct VmRuntimeDetails {
     pub converted_disks: Vec<ConvertedDiskRecord>,
     pub backup_archive_dir: Option<String>,
     pub isolated_nic_verified: bool,
+    /// Warm-Migration: Snapshot-MoRefs, changeIds, Byte-Bilanz (fuer Resume-Cleanup persistiert).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warm: Option<warm::WarmRuntimeState>,
+    /// Windows-VirtIO-Aktivierung: Phase, Dummy-Volume, Slot-Umzug (fuer Recovery/Rollback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtio_activation: Option<VirtioActivationState>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -427,6 +458,25 @@ impl DagScheduler {
     }
 }
 
+/// Ziel-Disk-Zuordnung: (device_key, storage_id, mount_path, format, bus, slot).
+type DiskTarget = (
+    String,
+    String,
+    Option<PathBuf>,
+    DiskFormat,
+    TargetDiskBus,
+    u32,
+);
+
+/// Ergebnis des Preflights einer VM (gemeinsam fuer Cold und Warm).
+#[derive(Debug, Clone)]
+struct VmPreflight {
+    target_node: String,
+    target_vmid: u32,
+    originally_powered_on: bool,
+    disk_targets: Vec<DiskTarget>,
+}
+
 /// Buendel aller Provider-Schnittstellen fuer einen Migrationslauf.
 pub struct ProviderBundle {
     pub source_inventory: Arc<dyn SourceInventory>,
@@ -457,6 +507,8 @@ pub struct Orchestrator {
     pub state: StateStore,
     pub storage_guard: StoragePathGuard,
     pub event_tx: broadcast::Sender<BroadcastEvent>,
+    /// Optional registrierte Warm-Quelle (VMware CBT); ohne Registrierung faellt Warm auf Cold zurueck.
+    warm: std::sync::RwLock<Option<warm::WarmRegistration>>,
 }
 
 impl Orchestrator {
@@ -471,6 +523,7 @@ impl Orchestrator {
             state,
             storage_guard,
             event_tx,
+            warm: std::sync::RwLock::new(None),
         }
     }
 
@@ -716,10 +769,16 @@ impl Orchestrator {
         session_id: &str,
         skip_gate_token: Option<&str>,
     ) -> Result<(String, String), RunnerError> {
-        if plan.execution_settings.mode == ExecutionMode::Warm {
+        // Warm (CBT/Pre-Copy) gibt es nur fuer VMware-Quellen; alle anderen bleiben blockiert.
+        if plan.execution_settings.mode == ExecutionMode::Warm
+            && !warm::source_supports_warm(plan.source.provider_type)
+        {
             return Err(RunnerError::coded(
                 "MIG-MODE-WARM-UNSUPPORTED",
-                "Warm-Migration ist im Cold-MVP ohne freigegebenes VDDK/CBT-Plugin deaktiviert.",
+                format!(
+                    "Warm-Migration wird fuer Quelltyp '{:?}' nicht unterstuetzt (nur VMware ESXi/vCenter mit CBT).",
+                    plan.source.provider_type
+                ),
                 Some("Modus auf 'cold' stellen.".into()),
                 StatusCode::BAD_REQUEST,
             ));
@@ -1010,10 +1069,14 @@ impl Orchestrator {
                     None => None,
                 };
 
-                if let Err(err) = self
-                    .execute_single_vm_until_cutover(job_id, plan, &vm, &providers)
-                    .await
-                {
+                let vm_result = if plan.execution_settings.mode == ExecutionMode::Warm {
+                    self.execute_single_vm_warm(job_id, plan, &vm, &providers)
+                        .await
+                } else {
+                    self.execute_single_vm_until_cutover(job_id, plan, &vm, &providers)
+                        .await
+                };
+                if let Err(err) = vm_result {
                     failed_vms.insert(vm.stable_id.clone());
                     any_failed = true;
                     let is_ambiguous = matches!(err, RunnerError::AmbiguousState(_))
@@ -1038,13 +1101,14 @@ impl Orchestrator {
         Ok(())
     }
 
-    async fn execute_single_vm_until_cutover(
+    /// Phase 1 (Cold und Warm): Ziel aufloesen, Live-Power-State erfassen, VMID- und Storage-Schutz.
+    async fn preflight_vm(
         &self,
         job_id: &str,
         plan: &MigrationPlan,
         vm: &VmPlan,
         providers: &ProviderBundle,
-    ) -> Result<(), RunnerError> {
+    ) -> Result<VmPreflight, RunnerError> {
         let target_node = vm.target_config.target_node.clone().ok_or_else(|| {
             RunnerError::coded(
                 "MIG-ORCH-NO-TARGET-NODE",
@@ -1102,14 +1166,7 @@ impl Orchestrator {
         }
 
         // Storage-Allow/Denylist fuer alle Ziel-Storages dieser VM pruefen.
-        let mut disk_targets: Vec<(
-            String,
-            String,
-            Option<PathBuf>,
-            DiskFormat,
-            TargetDiskBus,
-            u32,
-        )> = Vec::new();
+        let mut disk_targets: Vec<DiskTarget> = Vec::new();
         for (idx, disk) in vm.disks.iter().enumerate() {
             let ov = vm
                 .target_config
@@ -1166,6 +1223,99 @@ impl Orchestrator {
             ));
         }
 
+        Ok(VmPreflight {
+            target_node,
+            target_vmid,
+            originally_powered_on,
+            disk_targets,
+        })
+    }
+
+    /// Kontrolliertes Herunterfahren (ShutdownGuest + Polling bis poweredOff, nie Hard-Off).
+    async fn shutdown_source(
+        &self,
+        job_id: &str,
+        vm: &VmPlan,
+        providers: &ProviderBundle,
+        phase: VmPhase,
+    ) -> Result<(), RunnerError> {
+        let intent = self.state.record_intent(
+            job_id,
+            &vm.stable_id,
+            phase.as_str(),
+            "graceful_shutdown",
+            &format!("{job_id}:{}:shutdown", vm.stable_id),
+            None,
+        )?;
+        match providers
+            .source_control
+            .graceful_shutdown(&vm.stable_id)
+            .await
+        {
+            Ok(()) => {
+                let mut after = providers
+                    .source_inventory
+                    .power_state(&vm.stable_id)
+                    .await?;
+                for _ in 0..60 {
+                    if after == PowerState::PoweredOff {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    after = providers
+                        .source_inventory
+                        .power_state(&vm.stable_id)
+                        .await?;
+                }
+                if after != PowerState::PoweredOff {
+                    self.state.complete_intent(
+                        &intent.intent_id,
+                        IntentStatus::Failed,
+                        None,
+                        None,
+                        Some("{\"reason\":\"still_running\"}"),
+                    )?;
+                    return Err(RunnerError::coded(
+                        MIG_SRC_STILL_RUNNING,
+                        format!(
+                            "Quell-VM '{}' ist nach ShutdownGuest nicht im Zustand poweredOff.",
+                            vm.stable_id
+                        ),
+                        Some("VM manuell herunterfahren oder explizite Hard-Poweroff-Freigabe erteilen.".into()),
+                        StatusCode::CONFLICT,
+                    ));
+                }
+                self.state.complete_intent(
+                    &intent.intent_id,
+                    IntentStatus::Committed,
+                    None,
+                    None,
+                    None,
+                )?;
+            }
+            Err(e) => {
+                self.state.complete_intent(
+                    &intent.intent_id,
+                    IntentStatus::Failed,
+                    None,
+                    None,
+                    Some(&serde_json::json!({"error": e.to_string()}).to_string()),
+                )?;
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    async fn execute_single_vm_until_cutover(
+        &self,
+        job_id: &str,
+        plan: &MigrationPlan,
+        vm: &VmPlan,
+        providers: &ProviderBundle,
+    ) -> Result<(), RunnerError> {
+        let pre = self.preflight_vm(job_id, plan, vm, providers).await?;
+
         if self.check_pause_or_cancel(job_id, &vm.stable_id)? {
             return Ok(());
         }
@@ -1173,78 +1323,15 @@ impl Orchestrator {
         // --------------------------------------------------------------------
         // Phase 2: SHUTDOWN (nur wenn Quelle laeuft; bereits ausgeschaltete VM bleibt aus)
         // --------------------------------------------------------------------
-        if originally_powered_on {
+        if pre.originally_powered_on {
             self.transition_vm(
                 job_id,
                 &vm.stable_id,
                 VmPhase::Shutdown,
                 "Kontrolliertes Herunterfahren der Quell-VM (ShutdownGuest).",
             )?;
-            let intent = self.state.record_intent(
-                job_id,
-                &vm.stable_id,
-                VmPhase::Shutdown.as_str(),
-                "graceful_shutdown",
-                &format!("{job_id}:{}:shutdown", vm.stable_id),
-                None,
-            )?;
-            match providers
-                .source_control
-                .graceful_shutdown(&vm.stable_id)
-                .await
-            {
-                Ok(()) => {
-                    let mut after = providers
-                        .source_inventory
-                        .power_state(&vm.stable_id)
-                        .await?;
-                    for _ in 0..60 {
-                        if after == PowerState::PoweredOff {
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                        after = providers
-                            .source_inventory
-                            .power_state(&vm.stable_id)
-                            .await?;
-                    }
-                    if after != PowerState::PoweredOff {
-                        self.state.complete_intent(
-                            &intent.intent_id,
-                            IntentStatus::Failed,
-                            None,
-                            None,
-                            Some("{\"reason\":\"still_running\"}"),
-                        )?;
-                        return Err(RunnerError::coded(
-                            MIG_SRC_STILL_RUNNING,
-                            format!(
-                                "Quell-VM '{}' ist nach ShutdownGuest nicht im Zustand poweredOff.",
-                                vm.stable_id
-                            ),
-                            Some("VM manuell herunterfahren oder explizite Hard-Poweroff-Freigabe erteilen.".into()),
-                            StatusCode::CONFLICT,
-                        ));
-                    }
-                    self.state.complete_intent(
-                        &intent.intent_id,
-                        IntentStatus::Committed,
-                        None,
-                        None,
-                        None,
-                    )?;
-                }
-                Err(e) => {
-                    self.state.complete_intent(
-                        &intent.intent_id,
-                        IntentStatus::Failed,
-                        None,
-                        None,
-                        Some(&serde_json::json!({"error": e.to_string()}).to_string()),
-                    )?;
-                    return Err(e);
-                }
-            }
+            self.shutdown_source(job_id, vm, providers, VmPhase::Shutdown)
+                .await?;
         }
 
         if self.check_pause_or_cancel(job_id, &vm.stable_id)? {
@@ -1365,6 +1452,41 @@ impl Orchestrator {
             return Ok(());
         }
 
+        let conversion_sources: Vec<PathBuf> = staged_disks
+            .iter()
+            .map(|s| PathBuf::from(&s.path))
+            .collect();
+        self.finish_from_staging(
+            job_id,
+            plan,
+            vm,
+            providers,
+            &pre,
+            staged_disks,
+            conversion_sources,
+            &vm_staging_dir,
+        )
+        .await
+    }
+
+    /// Gemeinsamer Zielpfad ab verifiziertem Staging (Cold und Warm): Backup, Konvertierung,
+    /// Ziel-VM, Import, isolierte Verifikation bis `AWAITING_CUTOVER`.
+    #[allow(clippy::too_many_arguments)]
+    async fn finish_from_staging(
+        &self,
+        job_id: &str,
+        plan: &MigrationPlan,
+        vm: &VmPlan,
+        providers: &ProviderBundle,
+        pre: &VmPreflight,
+        staged_disks: Vec<StagedDiskRecord>,
+        conversion_sources: Vec<PathBuf>,
+        vm_staging_dir: &std::path::Path,
+    ) -> Result<(), RunnerError> {
+        let target_node = pre.target_node.clone();
+        let target_vmid = pre.target_vmid;
+        let disk_targets = pre.disk_targets.clone();
+
         // --------------------------------------------------------------------
         // Phase 4: BACKUP (Standard aktiv; bei Fehler NIEMALS automatisch ueberspringen!)
         // --------------------------------------------------------------------
@@ -1397,7 +1519,13 @@ impl Orchestrator {
                     .enumerate()
                     .map(|(i, s)| BackupSourceDisk {
                         device_key: s.device_key.clone(),
-                        file_name: format!("disk-{i}.vmdk"),
+                        file_name: format!(
+                            "disk-{i}.{}",
+                            std::path::Path::new(&s.path)
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("vmdk")
+                        ),
                         path: PathBuf::from(&s.path),
                         expected_sha256: Some(s.sha256.clone()),
                     })
@@ -1514,7 +1642,10 @@ impl Orchestrator {
             let conv = match providers
                 .converter
                 .convert(&ConversionRequest {
-                    source_vmdk: PathBuf::from(&staged.path),
+                    source_vmdk: conversion_sources
+                        .get(idx)
+                        .cloned()
+                        .unwrap_or_else(|| PathBuf::from(&staged.path)),
                     target_file: dst,
                     target_format,
                 })
@@ -1605,6 +1736,21 @@ impl Orchestrator {
             &format!("Lege gestoppte Ziel-VM {target_vmid} auf Node '{target_node}' an."),
         )?;
 
+        // Zweiphasige VirtIO-Aktivierung (Windows + `virtio_preinstalled_drivers`): Boot-Disk
+        // zuerst an SATA, Dummy-Disk am virtio-scsi-Controller.
+        let activation_layout = vm
+            .target_config
+            .effective_virtio_activation(vm.guest_os_family)
+            .filter(|_| adapted_bus == Some(TargetDiskBus::Scsi))
+            .and_then(|settings| {
+                ActivationLayout::plan(
+                    settings,
+                    &disk_targets,
+                    converted_disks.first().map(|c| c.device_key.as_str()),
+                    vm.target_config.boot_order.first().cloned(),
+                )
+            });
+
         let isolated_bridge = plan.execution_settings.isolated_test_bridge.clone();
         let initial_nics = build_target_nics(
             plan,
@@ -1660,13 +1806,25 @@ impl Orchestrator {
                 } else {
                     None
                 },
-                secure_boot: vm.secure_boot.unwrap_or(false),
+                // Secure Boot auf dem Ziel nur, wenn die EFI-Policy es ausdruecklich verlangt;
+                // `preserve_uefi_no_secure_boot`/`manual_review` starten ohne vorinstallierte Keys.
+                secure_boot: vm.secure_boot.unwrap_or(false)
+                    && vm.target_config.efi_policy
+                        == migrate_core::models::EfiPolicy::PreserveUefiSecureBoot,
                 tpm_storage: if vm.tpm_present == Some(true) {
                     disk_targets.first().map(|(_, s, ..)| s.clone())
                 } else {
                     None
                 },
                 nics: initial_nics,
+                guest_agent: activation_layout
+                    .as_ref()
+                    .is_some_and(|l| l.settings.guest_agent),
+                activation_dummy_disk: activation_layout.as_ref().map(|l| DummyDiskSpec {
+                    storage_id: l.dummy_storage.clone(),
+                    slot: l.dummy_slot,
+                    size_gib: virtio_activation::ACTIVATION_DUMMY_DISK_GIB,
+                }),
             })
             .await
         {
@@ -1701,6 +1859,24 @@ impl Orchestrator {
         )
         .await?;
 
+        if let Some(layout) = activation_layout.as_ref() {
+            // Dummy-Volume sofort festhalten, damit ein Rollback es auch nach einem
+            // Importfehler gezielt (per Volume-ID) entfernen kann.
+            let mut act_state = layout.initial_state();
+            if let Ok(cfg) = providers
+                .target_provisioning
+                .vm_config(&target_node, target_vmid)
+                .await
+            {
+                act_state.dummy_volume_id = cfg
+                    .get(&act_state.dummy_dev)
+                    .map(|v| pve_volume_id(v).to_string());
+            }
+            self.update_vm_runtime(job_id, &vm.stable_id, |_, det| {
+                det.virtio_activation = Some(act_state);
+            })?;
+        }
+
         // --------------------------------------------------------------------
         // Phase 7: IMPORT_DISKS (importieren + explizit an Controller-Slots anschliessen)
         // --------------------------------------------------------------------
@@ -1728,10 +1904,10 @@ impl Orchestrator {
                     )
                 });
 
-            let eff_bus = if idx == 0 {
-                adapted_bus.unwrap_or(bus)
-            } else {
-                bus
+            let (eff_bus, slot) = match (idx, activation_layout.as_ref()) {
+                (0, Some(layout)) => (TargetDiskBus::Sata, layout.sata_slot),
+                (0, None) => (adapted_bus.unwrap_or(bus), slot),
+                _ => (bus, slot),
             };
 
             let import_intent = self.state.record_intent(
@@ -1813,6 +1989,19 @@ impl Orchestrator {
             "Pruefe isolierte Netzwerkkonfiguration vor Teststart.",
         )?;
 
+        if let Some(layout) = activation_layout.as_ref() {
+            self.run_windows_virtio_activation(
+                job_id,
+                plan,
+                vm,
+                providers,
+                &target_node,
+                target_vmid,
+                layout,
+            )
+            .await?;
+        }
+
         let isolation_verified =
             plan.execution_settings.isolated_test_bridge.is_some() || vm.nics.is_empty();
         self.update_vm_runtime(job_id, &vm.stable_id, |_, det| {
@@ -1864,6 +2053,99 @@ impl Orchestrator {
             "Bereit fuer Cutover. Warte auf explizite Freigabe (approve-cutover).",
         )?;
         Ok(())
+    }
+
+    /// Zweiphasige Windows-VirtIO-Aktivierung; Phase wird laufend in den Job-Details abgelegt.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_windows_virtio_activation(
+        &self,
+        job_id: &str,
+        plan: &MigrationPlan,
+        vm: &VmPlan,
+        providers: &ProviderBundle,
+        target_node: &str,
+        target_vmid: u32,
+        layout: &ActivationLayout,
+    ) -> Result<(), RunnerError> {
+        self.emit(
+            job_id,
+            Some(&vm.stable_id),
+            "info",
+            "MIG-WIN-VIRTIO-ACTIVATION-START",
+            &format!(
+                "Windows-VirtIO-Aktivierung: isolierter Start von sata{} mit Dummy-Disk scsi{}, danach Umzug nach scsi{}.",
+                layout.sata_slot, layout.dummy_slot, layout.boot_final_slot
+            ),
+            Some(VmPhase::VerifyIsolated),
+        )?;
+        let mut state = self
+            .load_runtime_details(job_id, &vm.stable_id)?
+            .and_then(|d| d.virtio_activation)
+            .unwrap_or_else(|| layout.initial_state());
+        let params = VirtioActivationParams {
+            node: target_node,
+            vmid: target_vmid,
+            isolated_bridge: plan.execution_settings.isolated_test_bridge.as_deref(),
+            settings: &layout.settings,
+        };
+        let vm_id = vm.stable_id.clone();
+        let mut persist = |st: &VirtioActivationState| -> Result<(), RunnerError> {
+            let snapshot = st.clone();
+            self.update_vm_runtime(job_id, &vm_id, move |_, det| {
+                for upid in &snapshot.upids {
+                    if !det.upids.iter().any(|u| u == upid) {
+                        det.upids.push(upid.clone());
+                    }
+                }
+                det.virtio_activation = Some(snapshot);
+            })
+        };
+        run_virtio_activation(
+            providers.target_provisioning.as_ref(),
+            &params,
+            &mut state,
+            &mut persist,
+        )
+        .await?;
+
+        if state.time_based {
+            self.emit(
+                job_id,
+                Some(&vm.stable_id),
+                "warn",
+                MIG_WIN_VIRTIO_ACTIVATION_TIME_BASED,
+                &format!(
+                    "Kein QEMU-Guest-Agent-Ping innerhalb von {} s: VirtIO-Aktivierung nur zeitbasiert ({} s) abgewartet. Isolierten Testboot genau pruefen.",
+                    layout.settings.activation_timeout_seconds,
+                    layout.settings.activation_fallback_seconds
+                ),
+                Some(VmPhase::VerifyIsolated),
+            )?;
+        }
+        self.emit(
+            job_id,
+            Some(&vm.stable_id),
+            "info",
+            "MIG-WIN-VIRTIO-ACTIVATION-DONE",
+            &format!(
+                "Windows-VirtIO-Aktivierung abgeschlossen: Boot-Disk an scsi{}, Dummy-Disk entfernt, Boot-Reihenfolge {}.",
+                layout.boot_final_slot, state.final_boot_order
+            ),
+            Some(VmPhase::VerifyIsolated),
+        )?;
+        Ok(())
+    }
+
+    fn load_runtime_details(
+        &self,
+        job_id: &str,
+        vm_id: &str,
+    ) -> Result<Option<VmRuntimeDetails>, RunnerError> {
+        Ok(self.state.get_vm_job(job_id, vm_id)?.and_then(|rec| {
+            rec.details_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+        }))
     }
 
     /// Fuehrt den freigegebenen Cutover einer VM aus (doppelte Quelle-Off-Pruefung, produktive NICs, optional Boot).
@@ -1971,7 +2253,9 @@ impl Orchestrator {
                 target_vmid,
                 &VmConfigPatch {
                     nics: prod_nics,
-                    boot_order: Some("order=scsi0".to_string()),
+                    // Boot-Reihenfolge wurde beim Import (bzw. nach der VirtIO-Aktivierung)
+                    // gesetzt und verifiziert; `apply_config` stellt selbst `order=` voran.
+                    boot_order: None,
                     onboot: Some(plan.execution_settings.power_on_target),
                 },
             )
@@ -2187,8 +2471,37 @@ impl Orchestrator {
             }
         }
 
+        // Windows-VirtIO-Aktivierung: selbst angelegte Dummy-Disk nur per Volume-ID-Abgleich
+        // entfernen. Fehler blockieren den Rollback nicht, sondern werden gemeldet.
+        self.rollback_remove_activation_dummy(job_id, vm_id, &vm_rec, providers)
+            .await?;
+
+        // Warm: eigene Snapshots entfernen (Kompensation). Fehler blockieren den Rueckstart nicht,
+        // die MoRefs bleiben persistiert und werden beim Resume erneut bereinigt.
+        let warm_job = self.load_warm_state(job_id, vm_id)?.is_some();
+        if warm_job && self.warm_options().is_some() {
+            if let Err(e) = self.cleanup_warm_snapshots(job_id, vm_id).await {
+                tracing::warn!("Warm-Snapshot-Bereinigung im Rollback fehlgeschlagen: {e}");
+            }
+        }
+        // Warm-Fehler vor dem Cutover-Fenster: Quelle laeuft noch und wird nicht erneut gestartet.
+        let source_running = warm_job
+            && matches!(
+                providers.source_inventory.power_state(vm_id).await,
+                Ok(PowerState::PoweredOn)
+            );
+
         // Quelle NUR starten, wenn sie urspruenglich `powered_on` war!
-        if vm_rec.originally_powered_on {
+        if source_running {
+            self.emit(
+                job_id,
+                Some(vm_id),
+                "info",
+                "MIG-ROLLBACK-SOURCE-STILL-RUNNING",
+                "Quell-VM laeuft noch (Warm-Pre-Copy ohne Downtime) und bleibt unveraendert eingeschaltet.",
+                Some(VmPhase::RolledBack),
+            )?;
+        } else if vm_rec.originally_powered_on {
             providers.source_control.start(vm_id).await?;
             self.emit(
                 job_id,
@@ -2220,6 +2533,85 @@ impl Orchestrator {
         self.state
             .get_vm_job(job_id, vm_id)?
             .ok_or_else(|| RunnerError::NotFound(vm_id.to_string()))
+    }
+
+    async fn rollback_remove_activation_dummy(
+        &self,
+        job_id: &str,
+        vm_id: &str,
+        vm_rec: &VmJobRecord,
+        providers: &ProviderBundle,
+    ) -> Result<(), RunnerError> {
+        let (Some(node), Some(vmid)) = (vm_rec.target_node.as_deref(), vm_rec.target_vmid) else {
+            return Ok(());
+        };
+        let Some(act) = self
+            .load_runtime_details(job_id, vm_id)?
+            .and_then(|d| d.virtio_activation)
+        else {
+            return Ok(());
+        };
+        if act.dummy_removed {
+            return Ok(());
+        }
+        let Some(volume_id) = act.dummy_volume_id.clone() else {
+            self.emit(
+                job_id,
+                Some(vm_id),
+                "warn",
+                MIG_WIN_VIRTIO_ACTIVATION_DUMMY_LEFT,
+                &format!(
+                    "Volume-ID der Aktivierungs-Dummy-Disk '{}' unbekannt: Disk bleibt an VM {vmid} und muss manuell geprueft werden.",
+                    act.dummy_dev
+                ),
+                Some(VmPhase::RollingBack),
+            )?;
+            return Ok(());
+        };
+        let prov = providers.target_provisioning.as_ref();
+        let stopped = matches!(
+            prov.vm_run_state(node, vmid).await,
+            Ok(crate::providers::traits::TargetVmRunState::Stopped)
+        );
+        let result = if stopped {
+            prov.remove_activation_dummy_disk(node, vmid, &act.dummy_dev, &volume_id)
+                .await
+        } else {
+            Err(RunnerError::Provider(format!(
+                "Ziel-VM {vmid} ist nicht nachweislich gestoppt."
+            )))
+        };
+        match result {
+            Ok(_) => {
+                self.update_vm_runtime(job_id, vm_id, |_, det| {
+                    if let Some(a) = det.virtio_activation.as_mut() {
+                        a.dummy_removed = true;
+                    }
+                })?;
+                self.emit(
+                    job_id,
+                    Some(vm_id),
+                    "info",
+                    "MIG-WIN-VIRTIO-ACTIVATION-DUMMY-REMOVED",
+                    &format!("Aktivierungs-Dummy-Disk '{volume_id}' entfernt."),
+                    Some(VmPhase::RollingBack),
+                )?;
+            }
+            Err(e) => {
+                self.emit(
+                    job_id,
+                    Some(vm_id),
+                    "warn",
+                    MIG_WIN_VIRTIO_ACTIVATION_DUMMY_LEFT,
+                    &format!(
+                        "Aktivierungs-Dummy-Disk '{volume_id}' ({}) nicht entfernt: {e}",
+                        act.dummy_dev
+                    ),
+                    Some(VmPhase::RollingBack),
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Crash-Reconciliation nach Runner-Neustart: prueft offene Intents read-only gegen Live-Provider.
@@ -2261,6 +2653,7 @@ impl Orchestrator {
                 | VmPhase::Convert
                 | VmPhase::CreateTarget
                 | VmPhase::ImportDisks
+                | VmPhase::WarmCutover
                 | VmPhase::Cutover => VmPhase::RecoveryRequired,
                 _ => VmPhase::Paused,
             };
@@ -2601,6 +2994,75 @@ impl Orchestrator {
         };
         self.state.update_job_state(job_id, agg.as_str())?;
         Ok(())
+    }
+}
+
+/// Slot-Belegung der zweiphasigen VirtIO-Aktivierung.
+#[derive(Debug, Clone)]
+struct ActivationLayout {
+    settings: migrate_core::models::VirtioActivationSettings,
+    /// Phase-1-Slot der Boot-Disk (`sataX`).
+    sata_slot: u32,
+    /// Endgueltiger Slot der Boot-Disk (`scsiX`).
+    boot_final_slot: u32,
+    dummy_slot: u32,
+    dummy_storage: String,
+    final_boot_order: String,
+}
+
+impl ActivationLayout {
+    fn plan(
+        settings: migrate_core::models::VirtioActivationSettings,
+        disk_targets: &[DiskTarget],
+        boot_device_key: Option<&str>,
+        planned_boot_order: Option<String>,
+    ) -> Option<Self> {
+        let boot_idx = boot_device_key
+            .and_then(|dk| disk_targets.iter().position(|(k, ..)| k == dk))
+            .unwrap_or(0);
+        let boot = disk_targets.get(boot_idx)?;
+        let boot_final_slot = boot.5;
+        let others = disk_targets
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != boot_idx)
+            .map(|(_, t)| t);
+        let mut used_scsi: BTreeSet<u32> = BTreeSet::from([boot_final_slot]);
+        let mut used_sata: BTreeSet<u32> = BTreeSet::new();
+        for t in others {
+            match t.4 {
+                TargetDiskBus::Scsi => {
+                    used_scsi.insert(t.5);
+                }
+                TargetDiskBus::Sata => {
+                    used_sata.insert(t.5);
+                }
+                TargetDiskBus::Virtio => {}
+            }
+        }
+        let sata_slot = (0..=5u32).find(|s| !used_sata.contains(s))?;
+        let dummy_slot = (0..=30u32).rev().find(|s| !used_scsi.contains(s))?;
+        Some(Self {
+            settings,
+            sata_slot,
+            boot_final_slot,
+            dummy_slot,
+            dummy_storage: boot.1.clone(),
+            final_boot_order: planned_boot_order
+                .unwrap_or_else(|| format!("scsi{boot_final_slot}")),
+        })
+    }
+
+    fn initial_state(&self) -> VirtioActivationState {
+        VirtioActivationState::new(
+            format!("scsi{}", self.dummy_slot),
+            vec![DiskSlotMove {
+                from_dev: format!("sata{}", self.sata_slot),
+                to_dev: format!("scsi{}", self.boot_final_slot),
+                volume_id: None,
+            }],
+            self.final_boot_order.clone(),
+        )
     }
 }
 

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use common::{make_plan, make_vm, real_vmdk_bytes};
-use migrate_core::models::{ExecutionMode, MigrationPlan, PowerState};
+use migrate_core::models::{ExecutionMode, MigrationPlan, PowerState, SourceProviderType};
 use migrate_core::plan::compute_plan_digest;
 use migrate_core::validator::validate_plan;
 use migrate_runner::backup::LocalDirectoryBackupBackend;
@@ -189,7 +189,7 @@ async fn full_cold_migration_lifecycle_backup_cutover_and_acceptance() {
 }
 
 #[tokio::test]
-async fn backup_skip_without_server_token_warm_mode_and_plan_drift_are_blocked() {
+async fn backup_skip_without_server_token_warm_mode_gating_and_plan_drift() {
     let tmp = TempDir::new().unwrap();
     let vmdk = real_vmdk_bytes();
     let vm = make_vm("vm-1", "srv-1", 210, PowerState::PoweredOn, vec![]);
@@ -205,17 +205,53 @@ async fn backup_skip_without_server_token_warm_mode_and_plan_drift_are_blocked()
         .unwrap_err();
     assert_eq!(err.code(), MIG_BACKUP_SKIP_REQUIRED);
 
-    // Warm-Mode blockiert
+    // Warm-Mode: fuer Nicht-VMware-Quellen weiterhin blockiert ...
     let mut warm_plan = make_plan(
         vec![make_vm("vm-1", "srv-1", 210, PowerState::PoweredOn, vec![])],
         true,
         Some(tmp.path().join("backups")),
     );
     warm_plan.execution_settings.mode = ExecutionMode::Warm;
+    warm_plan.source.provider_type = SourceProviderType::RvtoolsImport;
     let err = orch
         .create_and_prepare_job(&warm_plan, "sess-1", None)
         .unwrap_err();
     assert_eq!(err.code(), "MIG-MODE-WARM-UNSUPPORTED");
+
+    // ... fuer VMware-Quellen (CBT-Pfad, M5) nicht mehr durch den Runner blockiert.
+    let mut vmware_warm = make_plan(
+        vec![make_vm("vm-w", "srv-w", 211, PowerState::PoweredOn, vec![])],
+        true,
+        Some(tmp.path().join("backups")),
+    );
+    vmware_warm.execution_settings.mode = ExecutionMode::Warm;
+    vmware_warm
+        .source
+        .capabilities
+        .push("cbt_verified".to_string());
+    vmware_warm
+        .source
+        .capabilities
+        .push("vddk_available".to_string());
+    vmware_warm.plan_digest = Some(compute_plan_digest(&vmware_warm));
+    let tmp_w = TempDir::new().unwrap();
+    let (orch_w, _src_w, _tgt_w, bundle_w, _bkp_w) = build_env(&tmp_w, &vmware_warm, &vmdk);
+    let (warm_job, _) = orch_w
+        .create_and_prepare_job(&vmware_warm, "sess-1", None)
+        .unwrap();
+    // Ohne registrierte Warm-Quelle: automatischer Cold-Fallback mit Diagnose.
+    orch_w
+        .run_job_until_cutover(&warm_job, &vmware_warm, bundle_w)
+        .await
+        .unwrap();
+    let rec = orch_w.state.get_vm_job(&warm_job, "vm-w").unwrap().unwrap();
+    assert_eq!(VmPhase::parse(&rec.phase), VmPhase::AwaitingCutover);
+    assert!(orch_w
+        .state
+        .events_since(Some(&warm_job), 0, 1000)
+        .unwrap()
+        .iter()
+        .any(|e| e.code == "MIG-WARM-FALLBACK-COLD"));
 
     // Plan-Drift blockiert Ausfuehrung
     let good_plan = make_plan(

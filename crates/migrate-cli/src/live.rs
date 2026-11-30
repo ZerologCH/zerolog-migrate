@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::Utc;
+use migrate_core::cluster::{HaPolicy, PlacementRule};
 use migrate_core::models::{
     BackupBackendType, BackupPolicy, DiskFormat, ExecutionMode, MigrationPlan, NetworkMapping,
     SourceProviderType, StorageMapping, TargetStorageType, VlanMode,
@@ -12,9 +13,11 @@ use migrate_core::plan::{compute_plan_digest, parse_plan_json, sample_inventory_
 use migrate_runner::backup::LocalDirectoryBackupBackend;
 use migrate_runner::config::RunnerConfig;
 use migrate_runner::conversion::QemuImgConverter;
-use migrate_runner::orchestrator::{Orchestrator, ProviderBundle, RollbackOptions, VmPhase};
+use migrate_runner::orchestrator::{
+    Orchestrator, ProviderBundle, RollbackOptions, VmPhase, WarmOptions,
+};
 use migrate_runner::providers::proxmox::{ProxmoxClient, ProxmoxConfig, SharedStagingConfig};
-use migrate_runner::providers::traits::SourceInventory;
+use migrate_runner::providers::traits::{SourceClusterInventory, SourceInventory};
 use migrate_runner::providers::vmware::{VmwareClient, VmwareConfig};
 use migrate_runner::security::{SecretVault, StoragePathGuard, StoredCredential, TlsPinPolicy};
 use migrate_runner::state::StateStore;
@@ -50,6 +53,15 @@ pub fn build_tls_policy(sha256: Option<&str>) -> TlsPinPolicy {
 /// Liest Zugangsdaten strikt aus einer 0600-Datei (kein Symlink) in den RAM-SecretVault.
 pub fn load_credentials_file(
     path: &Path,
+    require_target: bool,
+) -> Result<Arc<SecretVault>, Box<dyn std::error::Error>> {
+    load_credentials_file_opts(path, true, require_target)
+}
+
+/// Wie `load_credentials_file`, aber Quell-Zugangsdaten optional (reine Ziel-Kommandos).
+pub fn load_credentials_file_opts(
+    path: &Path,
+    require_source: bool,
     require_target: bool,
 ) -> Result<Arc<SecretVault>, Box<dyn std::error::Error>> {
     let meta = fs::symlink_metadata(path)
@@ -129,6 +141,7 @@ pub fn load_credentials_file(
                 },
             );
         }
+        _ if !require_source => {}
         _ => {
             return Err(
                 "Credentials-Datei muss MIGRATE_SOURCE_USER und MIGRATE_SOURCE_PASSWORD enthalten."
@@ -195,12 +208,16 @@ pub fn build_vmware_client(
     Ok(Arc::new(client))
 }
 
-pub fn build_live_bundle(
+/// Baut das Live-`ProviderBundle` und liefert zusaetzlich die konkreten Clients (fuer
+/// Cluster/HA-Traits ausserhalb des Bundles). Bundle und Clients teilen sich dieselbe Session.
+#[allow(clippy::type_complexity)]
+pub fn build_live_bundle_and_clients(
     conn: &LiveConnectionArgs,
     staging_dir: PathBuf,
     backup_dir: PathBuf,
     vault: Arc<SecretVault>,
-) -> Result<Arc<ProviderBundle>, Box<dyn std::error::Error>> {
+) -> Result<(Arc<ProviderBundle>, Arc<VmwareClient>, Arc<ProxmoxClient>), Box<dyn std::error::Error>>
+{
     let vmw = build_vmware_client(
         &conn.source_url,
         &conn.source_allowed_hosts,
@@ -236,15 +253,37 @@ pub fn build_live_bundle(
     ));
     let converter = Arc::new(QemuImgConverter::detect(staging_dir, Some(local_guard)));
 
-    Ok(Arc::new(ProviderBundle {
+    let bundle = Arc::new(ProviderBundle {
         source_inventory: vmw.clone(),
         source_control: vmw.clone(),
-        source_export: vmw,
+        source_export: vmw.clone(),
         target_inventory: pve.clone(),
-        target_provisioning: pve,
+        target_provisioning: pve.clone(),
         backup,
         converter,
-    }))
+    });
+    Ok((bundle, vmw, pve))
+}
+
+/// Uebernimmt vCenter-HA/DRS-Discovery in den Plan, ohne Bedienerangaben zu ueberschreiben:
+/// `ha_policy` nur, wenn noch keine gesetzt ist; Regeln nur mit neuer `rule_id`.
+pub fn apply_source_cluster_inventory(
+    plan: &mut MigrationPlan,
+    policy: Option<HaPolicy>,
+    rules: Vec<PlacementRule>,
+) {
+    if plan.ha_policy.is_none() {
+        plan.ha_policy = policy;
+    }
+    for rule in rules {
+        if !plan
+            .placement_rules
+            .iter()
+            .any(|r| r.rule_id == rule.rule_id)
+        {
+            plan.placement_rules.push(rule);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -261,10 +300,22 @@ pub async fn discover_and_build_plan(
     storage_allowlist: &[String],
     storage_denylist: &[String],
     existing_plan_path: Option<&Path>,
+    source_cluster: Option<&dyn SourceClusterInventory>,
 ) -> Result<MigrationPlan, Box<dyn std::error::Error>> {
     bundle.source_inventory.connect().await?;
     let src_caps = bundle.source_inventory.capabilities().await?;
     let live_vms = bundle.source_inventory.inventory().await?;
+    // vCenter-HA/DRS ist optional: fehlende Cluster-Leserechte duerfen Discovery nicht abbrechen.
+    let cluster_inventory = match source_cluster {
+        Some(sc) => match sc.cluster_ha_inventory().await {
+            Ok(inv) => Some(inv),
+            Err(e) => {
+                eprintln!("Warnung: vCenter-HA/DRS-Inventar nicht lesbar: {e}");
+                None
+            }
+        },
+        None => None,
+    };
     let nodes = bundle.target_inventory.nodes().await?;
     let storages = bundle.target_inventory.storage().await?;
     let networks = bundle.target_inventory.networks().await?;
@@ -282,6 +333,10 @@ pub async fn discover_and_build_plan(
         p.source.vmware_version = src_caps.version;
         p.source.vmware_build = src_caps.build;
         p.source.license_status = src_caps.license_status;
+        // Nie die Beispiel-vCenter-UUID aus dem Sample-Plan uebernehmen: nur echte Quell-UUID.
+        p.source.instance_uuid = live_vms
+            .iter()
+            .find_map(|v| v.vcenter_instance_uuid.clone());
         p.vms = live_vms;
         p.network_mappings = Vec::new();
         p.storage_mappings = Vec::new();
@@ -289,6 +344,10 @@ pub async fn discover_and_build_plan(
         p.diagnostics = Vec::new();
         p
     };
+
+    if let Some((policy, rules)) = cluster_inventory {
+        apply_source_cluster_inventory(&mut plan, policy, rules);
+    }
 
     plan.target.endpoint_label = Some(target_url.to_string());
     plan.target.pve_version = tgt_caps.pve_version;
@@ -402,8 +461,23 @@ pub async fn discover_and_build_plan(
         }
         if is_target_vm {
             matched_vm = true;
-            if vm.target_config.target_node.is_none() {
-                vm.target_config.target_node = chosen_node.clone();
+            // Ein explizit uebergebener Ziel-Node gewinnt gegen den Planwert (z. B. aus der
+            // Discovery oder einer frueheren Platzierung); Abweichungen werden sichtbar gemeldet.
+            match (target_node, vm.target_config.target_node.as_deref()) {
+                (Some(explicit), Some(planned)) if planned != explicit => {
+                    eprintln!(
+                        "Hinweis: VM '{}' war im Plan fuer Node '{planned}' vorgesehen; --target-node '{explicit}' wird verwendet.",
+                        vm.name
+                    );
+                    vm.target_config.target_node = Some(explicit.to_string());
+                }
+                (Some(explicit), None) => {
+                    vm.target_config.target_node = Some(explicit.to_string());
+                }
+                (None, None) => {
+                    vm.target_config.target_node = chosen_node.clone();
+                }
+                _ => {}
             }
             if let Some(tid) = target_vmid {
                 vm.target_config.vmid = Some(tid);
@@ -477,7 +551,7 @@ pub async fn run_discover(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let vault = load_credentials_file(&conn.credentials_file, true)?;
     let tmp_base = std::env::temp_dir().join("zerolog-migrate-discover");
-    let bundle = build_live_bundle(
+    let (bundle, vmw, _pve) = build_live_bundle_and_clients(
         &conn,
         tmp_base.join("staging"),
         tmp_base.join("backup"),
@@ -497,6 +571,7 @@ pub async fn run_discover(
         &conn.storage_allowlist,
         &conn.storage_denylist,
         None,
+        Some(vmw.as_ref() as &dyn SourceClusterInventory),
     )
     .await?;
 
@@ -545,7 +620,8 @@ pub async fn run_live_dry_run(
     backup_dir: PathBuf,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let vault = load_credentials_file(&conn.credentials_file, true)?;
-    let bundle = build_live_bundle(&conn, staging_dir.clone(), backup_dir.clone(), vault)?;
+    let (bundle, vmw, _pve) =
+        build_live_bundle_and_clients(&conn, staging_dir.clone(), backup_dir.clone(), vault)?;
 
     let plan = discover_and_build_plan(
         &bundle,
@@ -560,6 +636,7 @@ pub async fn run_live_dry_run(
         &conn.storage_allowlist,
         &conn.storage_denylist,
         plan_path.as_deref(),
+        Some(vmw.as_ref() as &dyn SourceClusterInventory),
     )
     .await?;
 
@@ -606,18 +683,24 @@ pub async fn run_live_migrate(
     staging_dir: PathBuf,
     backup_dir: PathBuf,
     rollback_after_verify: bool,
+    warm_options: WarmOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if !mode.eq_ignore_ascii_case("cold") {
+    let warm = if mode.eq_ignore_ascii_case("cold") {
+        false
+    } else if mode.eq_ignore_ascii_case("warm") {
+        true
+    } else {
         return Err(format!(
-            "Migrationsmodus '{mode}' wird nicht unterstuetzt. Erlaubt: cold (Warm-Migration erfordert VDDK/CBT)."
+            "Migrationsmodus '{mode}' wird nicht unterstuetzt. Erlaubt: cold, warm (CBT + Snapshots, automatischer Cold-Fallback)."
         )
         .into());
-    }
+    };
 
     let vault = load_credentials_file(&conn.credentials_file, true)?;
-    let bundle = build_live_bundle(&conn, staging_dir.clone(), backup_dir.clone(), vault)?;
+    let (bundle, vmw, _pve) =
+        build_live_bundle_and_clients(&conn, staging_dir.clone(), backup_dir.clone(), vault)?;
 
-    let plan = discover_and_build_plan(
+    let mut plan = discover_and_build_plan(
         &bundle,
         &conn.source_url,
         &conn.target_url,
@@ -630,8 +713,13 @@ pub async fn run_live_migrate(
         &conn.storage_allowlist,
         &conn.storage_denylist,
         plan_path.as_deref(),
+        Some(vmw.as_ref() as &dyn SourceClusterInventory),
     )
     .await?;
+
+    if warm {
+        plan.execution_settings.mode = ExecutionMode::Warm;
+    }
 
     let selected_vm = plan
         .vms
@@ -652,6 +740,14 @@ pub async fn run_live_migrate(
 
     let state = StateStore::open(&data_dir.join("migrate.db"))?;
     let orch = Orchestrator::new(cfg, state.clone());
+    if warm {
+        orch.set_warm_source(vmw.clone(), warm_options);
+        // Verwaiste Warm-Snapshots eines abgebrochenen frueheren Laufs zuerst aufraeumen.
+        let cleaned = orch.reconcile_warm_after_restart().await?;
+        if !cleaned.is_empty() {
+            eprintln!("{}", serde_json::to_string_pretty(&cleaned)?);
+        }
+    }
 
     let dry = orch
         .dry_run(
@@ -765,4 +861,272 @@ pub async fn run_inspect_source_vm(
         println!("{serialized}");
     }
     Ok(())
+}
+
+// ============================================================================
+// Phase 3: Ziel-Cluster- und HA-Kommandos (nur Proxmox-Ziel, keine Quelle noetig)
+// ============================================================================
+
+/// Verbindungsparameter fuer reine Ziel-Kommandos. Geheimnisse ausschliesslich ueber die
+/// 0600-Credentials-Datei (MIGRATE_TARGET_TOKEN_ID/SECRET oder USER/PASSWORD).
+#[derive(Debug, Clone, clap::Args)]
+pub struct TargetConnArgs {
+    #[arg(long, env = "MIGRATE_TARGET_URL")]
+    pub target_url: String,
+    #[arg(long, env = "MIGRATE_CREDENTIALS_FILE")]
+    pub credentials_file: PathBuf,
+    /// SHA-256-Fingerprint des PVE-Zertifikats (TLS-Pinning, empfohlen bei Self-Signed).
+    #[arg(long, env = "MIGRATE_TARGET_TLS_SHA256")]
+    pub target_tls_sha256: Option<String>,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum ClusterCommand {
+    /// Zeigt Cluster-/Quorum-Status des Proxmox-Ziels (Exit 2 bei Quorum-Verlust)
+    ClusterStatus {
+        #[command(flatten)]
+        target: TargetConnArgs,
+    },
+    /// Gibt `cluster_placement`-JSON (PlacementNodes) aus dem Live-Cluster aus
+    PlacementNodes {
+        #[command(flatten)]
+        target: TargetConnArgs,
+        /// Storage-IDs fuer VM-Disks (lokal je Node oder shared), kommagetrennt
+        #[arg(long, value_delimiter = ',')]
+        storage: Vec<String>,
+        /// Vollstaendiges Inventar inkl. Storage-Kapazitaeten pro Node ausgeben
+        #[arg(long, default_value_t = false)]
+        full: bool,
+    },
+    /// Uebersetzt vSphere-HA/DRS aus dem Plan in Proxmox-HA, wendet an und verifiziert
+    HaApply {
+        #[command(flatten)]
+        target: TargetConnArgs,
+        #[arg(long)]
+        plan: PathBuf,
+        /// Nur Uebersetzung und geplante Aenderungen anzeigen, nichts schreiben
+        #[arg(long, default_value_t = false)]
+        dry_run: bool,
+        #[arg(long, default_value_t = 120)]
+        verify_timeout_seconds: u64,
+    },
+    /// Prueft, ob die HA-Konfiguration des Plans auf dem Ziel vollstaendig aktiv ist
+    HaVerify {
+        #[command(flatten)]
+        target: TargetConnArgs,
+        #[arg(long)]
+        plan: PathBuf,
+        #[arg(long, default_value_t = 30)]
+        timeout_seconds: u64,
+    },
+}
+
+fn build_target_client(
+    target: &TargetConnArgs,
+) -> Result<Arc<ProxmoxClient>, Box<dyn std::error::Error>> {
+    let vault = load_credentials_file_opts(&target.credentials_file, false, true)?;
+    Ok(Arc::new(ProxmoxClient::new(
+        ProxmoxConfig {
+            connection_id: TARGET_CONN_ID.to_string(),
+            endpoint: target.target_url.clone(),
+            allowed_hosts: Vec::new(),
+            tls_policy: build_tls_policy(target.target_tls_sha256.as_deref()),
+            // HA-/Cluster-Kommandos schreiben keine Volumes; Guard bleibt leer.
+            storage_guard: StoragePathGuard::new(Vec::new(), Vec::new()),
+            allow_local_http: false,
+            timeout_seconds: 60,
+            task_poll_interval_ms: 1000,
+            task_max_polls: 600,
+            shared_staging: None,
+        },
+        vault,
+    )?))
+}
+
+/// Ermittelt die PVE-Hauptversion (Pflicht fuer die HA-Uebersetzung: Gruppen vs. Rules).
+async fn detect_pve_major(pve: &ProxmoxClient) -> Result<u32, Box<dyn std::error::Error>> {
+    use migrate_runner::providers::traits::TargetInventory;
+    let caps = pve.capabilities().await?;
+    caps.pve_version
+        .as_deref()
+        .and_then(migrate_runner::providers::proxmox::PveVersion::parse)
+        .map(|v| v.major)
+        .ok_or_else(|| "PVE-Version nicht ermittelbar (GET /version).".into())
+}
+
+fn print_json<T: serde::Serialize>(value: &T) -> Result<(), Box<dyn std::error::Error>> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
+}
+
+pub async fn run_cluster_command(cmd: ClusterCommand) -> Result<(), Box<dyn std::error::Error>> {
+    use migrate_runner::providers::traits::TargetClusterHa;
+    match cmd {
+        ClusterCommand::ClusterStatus { target } => {
+            let pve = build_target_client(&target)?;
+            let major = detect_pve_major(&pve).await.ok();
+            let status = pve.cluster_status().await?;
+            let blocker = status.quorum_blocker();
+            print_json(&serde_json::json!({
+                "pve_major": major,
+                "status": status,
+                "quorum_blocker": blocker,
+            }))?;
+            if blocker.is_some() {
+                std::process::exit(2);
+            }
+        }
+        ClusterCommand::PlacementNodes {
+            target,
+            storage,
+            full,
+        } => {
+            let pve = build_target_client(&target)?;
+            let inv = pve.placement_nodes(&storage).await?;
+            if full {
+                print_json(&inv)?;
+            } else {
+                print_json(&inv.suggested_cluster_placement())?;
+            }
+            eprintln!(
+                "{} Nodes, Shared-Storage {} GiB (Storages: {}). Ausgabe in plan.cluster_placement einfuegen.",
+                inv.nodes.len(),
+                inv.shared_storage_gb,
+                if storage.is_empty() {
+                    "keine angegeben".to_string()
+                } else {
+                    storage.join(",")
+                }
+            );
+        }
+        ClusterCommand::HaApply {
+            target,
+            plan,
+            dry_run,
+            verify_timeout_seconds,
+        } => {
+            let plan = parse_plan_json(&fs::read_to_string(&plan)?)?;
+            let pve = build_target_client(&target)?;
+            let major = detect_pve_major(&pve).await?;
+            let status = pve.cluster_status().await?;
+            if let Some(b) = status.quorum_blocker() {
+                return Err(format!("Abbruch vor jeder Aenderung: {b}").into());
+            }
+            let translation = migrate_core::cluster::ha::translate_ha(&plan, major);
+            eprintln!(
+                "HA-Uebersetzung fuer PVE {major} ({:?}): {} Ressourcen, {} Gruppen, {} Regeln, {} Diagnosen",
+                translation.mode,
+                translation.resources.len(),
+                translation.groups.len(),
+                translation.rules.len(),
+                translation.diagnostics.len()
+            );
+            if translation.resources.is_empty()
+                && translation.groups.is_empty()
+                && translation.rules.is_empty()
+            {
+                print_json(&serde_json::json!({"translation": translation, "applied": false}))?;
+                return Ok(());
+            }
+            let preflight = pve.ha_write_preflight().await?;
+            if dry_run {
+                let preview = pve.preview_ha(&translation).await?;
+                print_json(&serde_json::json!({
+                    "translation": translation,
+                    "preflight": preflight,
+                    "preview": preview,
+                }))?;
+                return Ok(());
+            }
+            if !preflight.ok {
+                return Err(format!(
+                    "HA-Schreibrechte fehlen ({}); Token/Benutzer benoetigt Sys.Console auf '/'.",
+                    preflight.missing_privileges.join(", ")
+                )
+                .into());
+            }
+            let report = pve.apply_ha(&translation).await?;
+            let verify = pve
+                .verify_ha(
+                    &translation,
+                    std::time::Duration::from_secs(verify_timeout_seconds),
+                )
+                .await?;
+            print_json(&serde_json::json!({
+                "translation": translation,
+                "apply": report,
+                "verify": verify,
+            }))?;
+            if !verify.ok {
+                return Err("HA-Verifikation fehlgeschlagen (siehe verify).".into());
+            }
+        }
+        ClusterCommand::HaVerify {
+            target,
+            plan,
+            timeout_seconds,
+        } => {
+            let plan = parse_plan_json(&fs::read_to_string(&plan)?)?;
+            let pve = build_target_client(&target)?;
+            let major = detect_pve_major(&pve).await?;
+            let translation = migrate_core::cluster::ha::translate_ha(&plan, major);
+            let verify = pve
+                .verify_ha(
+                    &translation,
+                    std::time::Duration::from_secs(timeout_seconds),
+                )
+                .await?;
+            print_json(&verify)?;
+            if !verify.ok {
+                return Err("HA-Verifikation fehlgeschlagen.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use migrate_core::cluster::{PlacementRuleKind, RuleEnforcement, RuleOrigin};
+
+    fn rule(id: &str) -> PlacementRule {
+        PlacementRule {
+            rule_id: id.to_string(),
+            name: id.to_string(),
+            kind: PlacementRuleKind::VmVmAntiAffinity,
+            enforcement: RuleEnforcement::Must,
+            enabled: true,
+            vm_ids: vec!["a".into(), "b".into()],
+            nodes: Vec::new(),
+            source_hosts: Vec::new(),
+            origin: RuleOrigin::VsphereDrs,
+        }
+    }
+
+    #[test]
+    fn source_cluster_inventory_merges_without_overwriting_operator_input() {
+        let mut plan = sample_inventory_plan();
+        plan.ha_policy = None;
+        plan.placement_rules = vec![rule("drs-a")];
+        let policy = HaPolicy {
+            source_ha_enabled: Some(true),
+            ..HaPolicy::default()
+        };
+        apply_source_cluster_inventory(
+            &mut plan,
+            Some(policy.clone()),
+            vec![rule("drs-a"), rule("drs-b")],
+        );
+        assert_eq!(plan.ha_policy, Some(policy));
+        assert_eq!(plan.placement_rules.len(), 2);
+
+        let custom = HaPolicy {
+            max_restart: 3,
+            ..HaPolicy::default()
+        };
+        plan.ha_policy = Some(custom.clone());
+        apply_source_cluster_inventory(&mut plan, Some(HaPolicy::default()), Vec::new());
+        assert_eq!(plan.ha_policy, Some(custom));
+    }
 }

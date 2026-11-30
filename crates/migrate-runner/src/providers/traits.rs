@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
@@ -127,6 +128,39 @@ pub struct CreateVmSpec {
     #[serde(default)]
     pub tpm_storage: Option<String>,
     pub nics: Vec<TargetNicSpec>,
+    /// `agent: 1` (virtio-serial fuer qemu-ga), z. B. fuer die Windows-VirtIO-Aktivierung.
+    #[serde(default)]
+    pub guest_agent: bool,
+    /// Temporaere Dummy-Disk am virtio-scsi-Controller (Windows-VirtIO-Aktivierung).
+    #[serde(default)]
+    pub activation_dummy_disk: Option<DummyDiskSpec>,
+}
+
+/// Neu allokierte Dummy-Disk `scsi<slot>=<storage>:<size_gib>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DummyDiskSpec {
+    pub storage_id: String,
+    pub slot: u32,
+    pub size_gib: u32,
+}
+
+/// Laufzustand einer Ziel-VM (`GET .../status/current`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetVmRunState {
+    Running,
+    Stopped,
+    Other(String),
+}
+
+/// Ergebnis der Dummy-Disk-Entfernung.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DummyDiskRemoval {
+    /// Abgehaengt und Volume (als `unusedN`) geloescht.
+    Removed,
+    /// Weder als Slot noch als `unusedN` vorhanden (bereits entfernt, idempotent).
+    AlreadyAbsent,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -407,6 +441,49 @@ pub trait TargetProvisioning: Send + Sync {
     async fn boot(&self, node: &str, vmid: u32) -> Result<String, RunnerError>;
     async fn stop(&self, node: &str, vmid: u32) -> Result<String, RunnerError>;
     async fn task_status(&self, node: &str, upid: &str) -> Result<TargetTaskStatus, RunnerError>;
+
+    // --- Windows-VirtIO-Aktivierung (zweiphasig, `virtio_preinstalled_drivers`) ---
+
+    /// Aktuelle VM-Konfiguration (`GET .../config`), Werte als Strings.
+    async fn vm_config(
+        &self,
+        node: &str,
+        vmid: u32,
+    ) -> Result<BTreeMap<String, String>, RunnerError>;
+    async fn vm_run_state(&self, node: &str, vmid: u32) -> Result<TargetVmRunState, RunnerError>;
+    /// QEMU-Guest-Agent-Ping. `Ok(false)`, solange kein Agent antwortet.
+    async fn agent_ping(&self, node: &str, vmid: u32) -> Result<bool, RunnerError>;
+    /// ACPI-/Agent-Shutdown ohne Hard-Stop (`forceStop=0`); liefert die UPID ohne zu warten.
+    async fn shutdown(
+        &self,
+        node: &str,
+        vmid: u32,
+        timeout_seconds: u64,
+    ) -> Result<String, RunnerError>;
+    /// Haengt ein Volume von `from_dev` nach `to_dev` um (ein Config-Update, danach Pruefung).
+    async fn move_disk_slot(
+        &self,
+        node: &str,
+        vmid: u32,
+        from_dev: &str,
+        to_dev: &str,
+        volume_id: &str,
+    ) -> Result<(), RunnerError>;
+    /// Entfernt NUR die selbst angelegte Dummy-Disk (Abgleich per Volume-ID): `delete=<dev>`,
+    /// danach das entstandene `unusedN` mit genau dieser Volume-ID. Einzige Ausnahme vom
+    /// Verbot automatischer Volume-Loeschung.
+    async fn remove_activation_dummy_disk(
+        &self,
+        node: &str,
+        vmid: u32,
+        dev: &str,
+        volume_id: &str,
+    ) -> Result<DummyDiskRemoval, RunnerError>;
+}
+
+/// Volume-ID aus einem PVE-Disk-Wert (`local-lvm:vm-100-disk-1,size=1G` -> `local-lvm:vm-100-disk-1`).
+pub fn pve_volume_id(value: &str) -> &str {
+    value.split(',').next().unwrap_or(value).trim()
 }
 
 /// 6. Backup-Backend.
@@ -440,4 +517,245 @@ pub trait Converter: Send + Sync {
         converted_path: &Path,
         expected_format: DiskFormat,
     ) -> Result<ConversionVerifyReport, RunnerError>;
+}
+
+// ============================================================================
+// Phase 3: Ziel-Cluster, Placement-Inventar und Proxmox-HA (Trait 8)
+// ============================================================================
+
+/// Ein Cluster-Mitglied aus `GET /cluster/status` (`type=node`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetClusterNode {
+    pub name: String,
+    pub nodeid: Option<u32>,
+    pub online: bool,
+    pub ip: Option<String>,
+    /// Node, auf dem der angesprochene API-Endpunkt laeuft.
+    pub local: bool,
+}
+
+/// Cluster-/Quorum-Zustand des Ziel-PVE.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetClusterStatus {
+    /// `None` bei Standalone-Node (kein `type=cluster`-Eintrag).
+    pub cluster_name: Option<String>,
+    pub quorate: bool,
+    pub nodes: Vec<TargetClusterNode>,
+    pub node_count: u32,
+    /// `GET /cluster/status` liefert keine Expected Votes; nur gesetzt, wenn eine Quelle sie
+    /// nennt (z. B. kuenftige PVE-Versionen oder Fake-Provider).
+    pub expected_votes: Option<u32>,
+}
+
+impl TargetClusterStatus {
+    /// Blocker-Text, falls ein Mehr-Node-Cluster kein Quorum hat (vor jeder Schreiboperation).
+    pub fn quorum_blocker(&self) -> Option<String> {
+        if self.node_count > 1 && !self.quorate {
+            let online = self.nodes.iter().filter(|n| n.online).count();
+            Some(format!(
+                "Proxmox-Cluster '{}' hat kein Quorum ({online}/{} Nodes online).",
+                self.cluster_name.as_deref().unwrap_or("?"),
+                self.node_count
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+/// Kapazitaet eines Storages auf einem Node (`GET /nodes/{n}/storage/{s}/status`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacementStorageCapacity {
+    pub storage_id: String,
+    pub node: String,
+    pub shared: bool,
+    pub active: bool,
+    pub total_bytes: u64,
+    pub avail_bytes: u64,
+}
+
+/// Live-Inventar fuer `plan.cluster_placement` (Placement-Solver-Eingabe).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetPlacementInventory {
+    pub nodes: Vec<migrate_core::cluster::PlacementNode>,
+    pub storages: Vec<PlacementStorageCapacity>,
+    /// Summe der freien Kapazitaet aller angefragten Shared-Storages (je Storage einmal) in GiB.
+    pub shared_storage_gb: u64,
+    pub storage_ids: Vec<String>,
+}
+
+impl TargetPlacementInventory {
+    /// Vorschlag fuer `plan.cluster_placement` mit den Standardwerten des Vertragstyps.
+    pub fn suggested_cluster_placement(&self) -> migrate_core::cluster::ClusterPlacementConfig {
+        migrate_core::cluster::ClusterPlacementConfig {
+            nodes: self.nodes.clone(),
+            cpu_overcommit_percent: 400,
+            ram_overcommit_percent: 100,
+            storage_overcommit_percent: 100,
+            ram_reserve_mb_per_node: 2048,
+            shared_storage_gb: self.shared_storage_gb,
+            require_n_plus_one: true,
+            strategy: migrate_core::cluster::PlacementStrategy::Balanced,
+        }
+    }
+}
+
+/// Beobachtete HA-Ressource (`GET /cluster/ha/resources`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedHaResource {
+    pub sid: String,
+    /// Normalisiert: `enabled` -> `started`.
+    pub state: String,
+    pub group: Option<String>,
+    pub max_restart: Option<u32>,
+    pub max_relocate: Option<u32>,
+    pub comment: Option<String>,
+}
+
+/// Beobachtete HA-Gruppe (`GET /cluster/ha/groups`, nur PVE < 9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedHaGroup {
+    pub group: String,
+    pub nodes: Vec<(String, u32)>,
+    pub restricted: bool,
+    pub nofailback: bool,
+    pub comment: Option<String>,
+}
+
+/// Beobachtete HA-Regel (`GET /cluster/ha/rules`, PVE >= 9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedHaRule {
+    pub rule: String,
+    /// `node-affinity` | `resource-affinity` (unbekannte Typen bleiben roh erhalten).
+    pub rule_type: String,
+    pub resources: Vec<String>,
+    pub nodes: Vec<(String, u32)>,
+    pub strict: bool,
+    pub affinity: Option<String>,
+    pub disable: bool,
+    pub comment: Option<String>,
+}
+
+/// Laufzeitstatus eines HA-Dienstes (`GET /cluster/ha/status/current`, `type=service`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedHaServiceStatus {
+    pub sid: String,
+    pub node: Option<String>,
+    pub state: Option<String>,
+    pub crm_state: Option<String>,
+    pub request_state: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HaSnapshot {
+    pub pve_major: Option<u32>,
+    pub resources: Vec<ObservedHaResource>,
+    pub groups: Vec<ObservedHaGroup>,
+    /// `false`, wenn `/cluster/ha/groups` fehlt/deprecated ist (PVE 9 nach Migration).
+    pub groups_supported: bool,
+    pub rules: Vec<ObservedHaRule>,
+    /// `false`, wenn `/cluster/ha/rules` fehlt (PVE < 9).
+    pub rules_supported: bool,
+    pub services: Vec<ObservedHaServiceStatus>,
+    pub ha_quorum_ok: Option<bool>,
+    pub master_node: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HaObjectKind {
+    Group,
+    Rule,
+    Resource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HaApplyOutcome {
+    Create,
+    Update,
+    Skip,
+    Conflict,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HaApplyAction {
+    pub kind: HaObjectKind,
+    pub id: String,
+    pub outcome: HaApplyOutcome,
+    pub detail: String,
+    /// Form-Parameter des POST/PUT (leer bei Skip/Conflict). Enthalten keine Geheimnisse.
+    pub params: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HaApplyReport {
+    pub dry_run: bool,
+    pub created: Vec<String>,
+    pub updated: Vec<String>,
+    pub skipped: Vec<String>,
+    pub conflicts: Vec<String>,
+    pub actions: Vec<HaApplyAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HaVerifyReport {
+    pub ok: bool,
+    pub checked: usize,
+    pub missing: Vec<String>,
+    pub mismatched: Vec<String>,
+    /// Ressourcen, die im HA-Manager-Status (noch) nicht den angeforderten Zustand zeigen.
+    pub status_pending: Vec<String>,
+    pub polls: u32,
+    pub elapsed_ms: u64,
+}
+
+/// Rechte-Preflight `ha_write` (nur wenn eine HA-Uebersetzung angewendet wird).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HaPermissionPreflight {
+    pub check: String,
+    pub ok: bool,
+    pub missing_privileges: Vec<String>,
+}
+
+/// 8. Ziel-Cluster-Zustand, Placement-Inventar und Proxmox-HA-Konfiguration.
+/// BEWUSST KEIN Entfernen fremder HA-Objekte; Updates nur fuer eigene Objekte
+/// (Kommentar beginnt mit `zerolog-migrate`).
+#[async_trait]
+pub trait TargetClusterHa: Send + Sync {
+    async fn cluster_status(&self) -> Result<TargetClusterStatus, RunnerError>;
+    async fn placement_nodes(
+        &self,
+        storage_ids: &[String],
+    ) -> Result<TargetPlacementInventory, RunnerError>;
+    async fn ha_snapshot(&self) -> Result<HaSnapshot, RunnerError>;
+    async fn ha_write_preflight(&self) -> Result<HaPermissionPreflight, RunnerError>;
+    /// Wie `apply_ha`, aber ohne Schreibzugriff (Konflikte werden nur gemeldet).
+    async fn preview_ha(
+        &self,
+        translation: &migrate_core::cluster::HaTranslation,
+    ) -> Result<HaApplyReport, RunnerError>;
+    async fn apply_ha(
+        &self,
+        translation: &migrate_core::cluster::HaTranslation,
+    ) -> Result<HaApplyReport, RunnerError>;
+    async fn verify_ha(
+        &self,
+        translation: &migrate_core::cluster::HaTranslation,
+        timeout: std::time::Duration,
+    ) -> Result<HaVerifyReport, RunnerError>;
+}
+
+/// Read-only Quell-Cluster-Inventar (vCenter HA/DRS). Standalone-ESXi liefert `(None, [])`.
+#[async_trait]
+pub trait SourceClusterInventory: Send + Sync {
+    async fn cluster_ha_inventory(
+        &self,
+    ) -> Result<
+        (
+            Option<migrate_core::cluster::HaPolicy>,
+            Vec<migrate_core::cluster::PlacementRule>,
+        ),
+        RunnerError,
+    >;
 }

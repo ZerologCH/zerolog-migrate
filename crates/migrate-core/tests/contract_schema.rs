@@ -1,7 +1,10 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use migrate_core::plan::{export_plan_json, parse_plan_json, sample_inventory_plan};
+use migrate_core::cluster::placement::{apply_placement, solve_placement};
+use migrate_core::plan::{
+    export_plan_json, parse_plan_json, sample_cluster_plan, sample_inventory_plan,
+};
 use migrate_core::validator::validate_plan;
 use serde_json::Value;
 
@@ -179,6 +182,98 @@ fn serialized_plan_matches_json_schema_v1_contract() {
             &format!("$.diagnostics[{i}]"),
         );
     }
+}
+
+/// Phase 3: Ein Plan mit allen neuen optionalen Feldern muss den Vertrag einhalten,
+/// den Secret-Scanner passieren und verlustfrei durch Export/Import laufen.
+#[test]
+fn cluster_plan_with_phase3_fields_matches_json_schema_v1_contract() {
+    let schema_raw = std::fs::read_to_string(schema_path()).expect("read schema");
+    let schema: Value = serde_json::from_str(&schema_raw).expect("parse schema");
+    let defs = schema.get("$defs").and_then(Value::as_object).unwrap();
+
+    let mut plan = sample_cluster_plan();
+    let result = solve_placement(&plan);
+    apply_placement(&mut plan, &result);
+    assert!(plan
+        .vms
+        .iter()
+        .all(|v| v.target_config.target_node.is_some()));
+
+    let exported = export_plan_json(&plan).expect("export cluster plan (Secret-Scan)");
+    let reimported = parse_plan_json(&exported).expect("reimport cluster plan");
+    assert_eq!(reimported.cluster_placement, plan.cluster_placement);
+    assert_eq!(reimported.placement_rules, plan.placement_rules);
+    assert_eq!(reimported.ha_policy, plan.ha_policy);
+    assert_eq!(reimported.cutover_planning, plan.cutover_planning);
+
+    let v: Value = serde_json::to_value(&reimported).unwrap();
+    check_object_against_schema(&v, &schema, &schema, "$");
+    for key in [
+        "cluster_placement",
+        "placement_rules",
+        "ha_policy",
+        "cutover_planning",
+    ] {
+        assert!(v.get(key).is_some(), "{key} fehlt im serialisierten Plan");
+    }
+    let cp = &v["cluster_placement"];
+    check_object_against_schema(
+        cp,
+        &defs["ClusterPlacementConfig"],
+        &schema,
+        "$.cluster_placement",
+    );
+    for (i, n) in cp["nodes"].as_array().unwrap().iter().enumerate() {
+        check_object_against_schema(
+            n,
+            &defs["PlacementNode"],
+            &schema,
+            &format!("$.cluster_placement.nodes[{i}]"),
+        );
+    }
+    for (i, r) in v["placement_rules"].as_array().unwrap().iter().enumerate() {
+        check_object_against_schema(
+            r,
+            &defs["PlacementRule"],
+            &schema,
+            &format!("$.placement_rules[{i}]"),
+        );
+    }
+    check_object_against_schema(&v["ha_policy"], &defs["HaPolicy"], &schema, "$.ha_policy");
+    for (i, m) in v["ha_policy"]["host_mapping"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        check_object_against_schema(
+            m,
+            &defs["HostMapping"],
+            &schema,
+            &format!("$.ha_policy.host_mapping[{i}]"),
+        );
+    }
+    check_object_against_schema(
+        &v["cutover_planning"],
+        &defs["CutoverPlanningSettings"],
+        &schema,
+        "$.cutover_planning",
+    );
+    for (i, vm) in v["vms"].as_array().unwrap().iter().enumerate() {
+        check_object_against_schema(vm, &defs["VmPlan"], &schema, &format!("$.vms[{i}]"));
+        check_object_against_schema(
+            &vm["ha"],
+            &defs["VmHaSettings"],
+            &schema,
+            &format!("$.vms[{i}].ha"),
+        );
+    }
+    assert!(v["vms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|vm| vm.get("change_tracking_enabled").is_some()));
 }
 
 fn check_object_against_schema(val: &Value, obj_schema: &Value, _root: &Value, path: &str) {

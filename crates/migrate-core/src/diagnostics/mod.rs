@@ -69,6 +69,7 @@ pub const MIG_VM_FIRMWARE_UNKNOWN: &str = "MIG-VM-FIRMWARE-UNKNOWN";
 pub const MIG_VM_OS_UNKNOWN: &str = "MIG-VM-OS-UNKNOWN";
 pub const MIG_VM_HA_ACTIVE: &str = "MIG-VM-HA-ACTIVE";
 pub const MIG_VM_WINDOWS_VIRTIO_UNVERIFIED: &str = "MIG-VM-WINDOWS-VIRTIO-UNVERIFIED";
+pub const MIG_VM_WINDOWS_VIRTIO_PREINSTALLED: &str = "MIG-VM-WINDOWS-VIRTIO-PREINSTALLED";
 pub const MIG_VM_SPECIAL_WORKLOAD: &str = "MIG-VM-SPECIAL-WORKLOAD";
 pub const MIG_VM_EXTERNAL_BACKING: &str = "MIG-VM-EXTERNAL-BACKING";
 
@@ -85,6 +86,35 @@ pub const MIG_SRC_UNVERIFIED_VERSION: &str = "MIG-SRC-UNVERIFIED-VERSION";
 pub const MIG_BACKUP_DISABLED: &str = "MIG-BACKUP-DISABLED";
 pub const MIG_BACKUP_TARGET_MISSING: &str = "MIG-BACKUP-TARGET-MISSING";
 pub const MIG_MODE_WARM_UNSUPPORTED: &str = "MIG-MODE-WARM-UNSUPPORTED";
+
+/// Stabile Diagnosecodes fuer die Mehrmodus-/Warm-Migration (Phase 3).
+pub const MIG_MODE_WARM_CBT_DISABLED: &str = "MIG-MODE-WARM-CBT-DISABLED";
+
+/// Stabile Diagnosecodes fuer den N+1-Placement-Solver (Phase 3).
+pub const MIG_PLACE_NO_CAPACITY: &str = "MIG-PLACE-NO-CAPACITY";
+pub const MIG_PLACE_RULE_CONFLICT: &str = "MIG-PLACE-RULE-CONFLICT";
+pub const MIG_PLACE_NO_NODES: &str = "MIG-PLACE-NO-NODES";
+pub const MIG_PLACE_N1_VIOLATION: &str = "MIG-PLACE-N1-VIOLATION";
+pub const MIG_PLACE_UNKNOWN_VM: &str = "MIG-PLACE-UNKNOWN-VM";
+pub const MIG_PLACE_UNKNOWN_NODE: &str = "MIG-PLACE-UNKNOWN-NODE";
+pub const MIG_PLACE_NO_CLUSTER: &str = "MIG-PLACE-NO-CLUSTER";
+
+/// Stabile Diagnosecodes fuer die HA/DRS-Uebersetzung (Phase 3).
+pub const MIG_HA_NO_VMID: &str = "MIG-HA-NO-VMID";
+pub const MIG_HA_HOST_UNMAPPED: &str = "MIG-HA-HOST-UNMAPPED";
+pub const MIG_HA_NEG_AFFINITY_DEGRADED: &str = "MIG-HA-NEG-AFFINITY-DEGRADED";
+pub const MIG_HA_RESTART_PRIORITY: &str = "MIG-HA-RESTART-PRIORITY";
+pub const MIG_HA_ISOLATION_RESPONSE: &str = "MIG-HA-ISOLATION-RESPONSE";
+pub const MIG_HA_VM_DISABLED: &str = "MIG-HA-VM-DISABLED";
+pub const MIG_HA_GROUP_CONFLICT: &str = "MIG-HA-GROUP-CONFLICT";
+pub const MIG_HA_HOST_ANTI_AS_AFFINITY: &str = "MIG-HA-HOST-ANTI-AS-AFFINITY";
+pub const MIG_HA_RULE_UNKNOWN_VM: &str = "MIG-HA-RULE-UNKNOWN-VM";
+
+/// Stabile Diagnosecodes fuer die Cutover-/Wellenplanung (Phase 3).
+pub const MIG_CUTOVER_WAVE_OVER_WINDOW: &str = "MIG-CUTOVER-WAVE-OVER-WINDOW";
+pub const MIG_CUTOVER_CBT_ENABLE: &str = "MIG-CUTOVER-CBT-ENABLE";
+pub const MIG_CUTOVER_UNGROUPED: &str = "MIG-CUTOVER-UNGROUPED";
+pub const MIG_CUTOVER_NO_DISK_SIZE: &str = "MIG-CUTOVER-NO-DISK-SIZE";
 
 /// Erstellt eine Diagnose mit allen Pflichtfeldern.
 pub fn diagnostic(

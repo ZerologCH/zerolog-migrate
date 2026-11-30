@@ -225,8 +225,8 @@ pub fn default_compatibility_matrix() -> Vec<CompatibilityAssessment> {
         CompatibilityAssessment {
             component: "migration_mode_warm".to_string(),
             version: Some("v1".to_string()),
-            level: SupportLevel::Unsupported,
-            note: "Warm-Migration erfordert verifiziertes CBT und VDDK und ist im MVP blockiert.".to_string(),
+            level: SupportLevel::Unverified,
+            note: "Warm-Migration (CBT + Snapshots, automatischer Cold-Fallback) ist im Runner implementiert, aber noch nicht gegen ein reales vCenter abgenommen; nur mit Live-Quelle (vCenter/ESXi) verfuegbar.".to_string(),
         },
     ]
 }

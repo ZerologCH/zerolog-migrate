@@ -360,6 +360,8 @@ pub fn parse_vmx(raw: &str, limits: &ParserLimits) -> Result<ParseResult, CoreEr
         disks,
         nics,
         target_config: VmTargetConfig::default(),
+        ha: None,
+        change_tracking_enabled: None,
     };
 
     let disks_imported = vm.disks.len();
@@ -396,6 +398,10 @@ pub fn parse_vmx(raw: &str, limits: &ParserLimits) -> Result<ParseResult, CoreEr
         migration_groups: Vec::new(),
         vms,
         diagnostics: diagnostics_out.clone(),
+        cluster_placement: None,
+        placement_rules: Vec::new(),
+        ha_policy: None,
+        cutover_planning: None,
     };
     plan.plan_digest = Some(compute_plan_digest(&plan));
 

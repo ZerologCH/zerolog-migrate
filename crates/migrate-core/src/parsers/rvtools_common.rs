@@ -1,5 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::cluster::{
+    HaIsolationResponse, HaPolicy, HaRestartPriority, PlacementRule, PlacementRuleKind,
+    RuleEnforcement, RuleOrigin, VmHaSettings,
+};
 use crate::diagnostics::{
     self, MIG_PARSE_AMBIGUOUS_ID, MIG_PARSE_LIMIT_EXCEEDED, MIG_PARSE_MISSING_SHEET,
     MIG_PARSE_PARTIAL_DATA,
@@ -26,6 +30,8 @@ pub enum RvToolsSheetKind {
     VPartition,
     VUsb,
     VCd,
+    VCluster,
+    VRules,
 }
 
 impl RvToolsSheetKind {
@@ -40,6 +46,8 @@ impl RvToolsSheetKind {
             Self::VPartition => "vPartition",
             Self::VUsb => "vUSB",
             Self::VCd => "vCD",
+            Self::VCluster => "vCluster",
+            Self::VRules => "vRules",
         }
     }
 
@@ -65,12 +73,24 @@ impl RvToolsSheetKind {
             "vpartition" | "partition" | "partitions" => Some(Self::VPartition),
             "vusb" | "usb" => Some(Self::VUsb),
             "vcd" | "cd" => Some(Self::VCd),
+            "vcluster" | "cluster" | "clusters" => Some(Self::VCluster),
+            "vrules" | "rules" | "drs rules" | "drsrules" | "vdrsrules" | "drs-rules" | "vrule" => {
+                Some(Self::VRules)
+            }
             _ => None,
         }
     }
 
     pub fn infer_from_headers(headers: &[String]) -> Option<Self> {
         let norm: HashSet<String> = headers.iter().map(|h| normalize_header(h)).collect();
+        if norm.contains("ha enabled") && norm.contains("drs enabled") {
+            return Some(Self::VCluster);
+        }
+        if (norm.contains("rule") || norm.contains("rule name") || norm.contains("mandatory"))
+            && (norm.contains("vms") || norm.contains("vm names"))
+        {
+            return Some(Self::VRules);
+        }
         if norm.contains("snapshot")
             || norm.contains("name")
                 && (norm.contains("size mib (total)")
@@ -395,6 +415,54 @@ pub fn build_plan_from_tables(
                         None
                     }
                 });
+            let change_tracking_enabled = idx
+                .get(
+                    row,
+                    &[
+                        "cbt",
+                        "changed block tracking",
+                        "change tracking enabled",
+                        "changetrackingenabled",
+                        "cbt enabled",
+                    ],
+                )
+                .and_then(parse_bool);
+            let ha_restart = idx
+                .get(
+                    row,
+                    &[
+                        "ha restart priority",
+                        "das restart priority",
+                        "ha vm restart priority",
+                        "restart priority",
+                    ],
+                )
+                .and_then(parse_restart_priority);
+            let ha_isolation = idx
+                .get(
+                    row,
+                    &[
+                        "ha isolation response",
+                        "das isolation response",
+                        "isolation response",
+                    ],
+                )
+                .and_then(parse_isolation_response);
+            let ha_monitoring = idx
+                .get(
+                    row,
+                    &["ha vm monitoring", "das vm monitoring", "vm monitoring"],
+                )
+                .map(String::from);
+            let ha = if ha_restart.is_some() || ha_isolation.is_some() || ha_monitoring.is_some() {
+                Some(VmHaSettings {
+                    restart_priority: ha_restart.unwrap_or_default(),
+                    isolation_response: ha_isolation.unwrap_or_default(),
+                    vm_monitoring: ha_monitoring,
+                })
+            } else {
+                None
+            };
             let is_template = idx
                 .get(row, &["template"])
                 .and_then(parse_bool)
@@ -453,6 +521,8 @@ pub fn build_plan_from_tables(
                 disks: Vec::new(),
                 nics: Vec::new(),
                 target_config: VmTargetConfig::default(),
+                ha,
+                change_tracking_enabled,
             };
 
             let vm_idx = vms.len();
@@ -795,6 +865,14 @@ pub fn build_plan_from_tables(
         }
     }
 
+    let ha_policy = by_kind
+        .get(&RvToolsSheetKind::VCluster)
+        .and_then(|tables| parse_cluster_policy(tables));
+    let placement_rules = match by_kind.get(&RvToolsSheetKind::VRules) {
+        Some(tables) => parse_rules_tables(tables, &vms, &name_to_indices, &mut diagnostics_out),
+        None => Vec::new(),
+    };
+
     let inventory_fp = compute_inventory_fingerprint(&vms);
     let plan_id = format!("rvtools-{}", &inventory_fp[7..23]);
 
@@ -826,6 +904,10 @@ pub fn build_plan_from_tables(
         migration_groups: Vec::new(),
         vms,
         diagnostics: diagnostics_out.clone(),
+        cluster_placement: None,
+        placement_rules,
+        ha_policy,
+        cutover_planning: None,
     };
     plan.plan_digest = Some(compute_plan_digest(&plan));
 
@@ -1178,4 +1260,270 @@ pub fn slugify_id(raw: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+/// Parst die vSphere-HA-Restart-Prioritaet (Zusatzspalte, tolerant).
+pub fn parse_restart_priority(raw: &str) -> Option<HaRestartPriority> {
+    let norm: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    match norm.as_str() {
+        "" => None,
+        "disabled" | "disable" | "off" => Some(HaRestartPriority::Disabled),
+        "lowest" | "verylow" => Some(HaRestartPriority::Lowest),
+        "low" => Some(HaRestartPriority::Low),
+        "medium" | "normal" => Some(HaRestartPriority::Medium),
+        "high" => Some(HaRestartPriority::High),
+        "highest" | "veryhigh" => Some(HaRestartPriority::Highest),
+        "clusterdefault" | "default" | "clusterrestartpriority" => {
+            Some(HaRestartPriority::ClusterDefault)
+        }
+        _ => None,
+    }
+}
+
+/// Parst die vSphere-HA-Isolation-Response (Zusatzspalte, tolerant).
+pub fn parse_isolation_response(raw: &str) -> Option<HaIsolationResponse> {
+    let norm: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    match norm.as_str() {
+        "" => None,
+        "none" | "disabled" | "leavepoweredon" | "leaveon" => Some(HaIsolationResponse::None),
+        "poweroff" | "poweroffandrestartvms" => Some(HaIsolationResponse::PowerOff),
+        "shutdown" | "shutdownandrestartvms" => Some(HaIsolationResponse::Shutdown),
+        "clusterisolationresponse" | "clusterdefault" | "default" => {
+            Some(HaIsolationResponse::ClusterDefault)
+        }
+        _ => None,
+    }
+}
+
+/// Leitet aus dem optionalen vCluster-Blatt die HA-Richtlinie ab; fehlende Spalten
+/// fuehren nie zu einem Fehler.
+fn parse_cluster_policy(tables: &[SheetTable]) -> Option<HaPolicy> {
+    let mut ha_enabled: Option<bool> = None;
+    let mut drs_enabled: Option<bool> = None;
+    let mut restart: Option<HaRestartPriority> = None;
+    let mut isolation: Option<HaIsolationResponse> = None;
+    for table in tables {
+        let idx = HeaderIndex::new(&table.headers);
+        for row in &table.rows {
+            if row.iter().all(|c| c.trim().is_empty()) {
+                continue;
+            }
+            if let Some(b) = idx
+                .get(row, &["ha enabled", "vsphere ha", "ha"])
+                .and_then(parse_bool)
+            {
+                ha_enabled = Some(ha_enabled.unwrap_or(false) || b);
+            }
+            if let Some(b) = idx
+                .get(row, &["drs enabled", "vsphere drs", "drs"])
+                .and_then(parse_bool)
+            {
+                drs_enabled = Some(drs_enabled.unwrap_or(false) || b);
+            }
+            if restart.is_none() {
+                restart = idx
+                    .get(
+                        row,
+                        &[
+                            "restart priority",
+                            "ha restart priority",
+                            "default restart priority",
+                            "vm restart priority",
+                        ],
+                    )
+                    .and_then(parse_restart_priority);
+            }
+            if isolation.is_none() {
+                isolation = idx
+                    .get(
+                        row,
+                        &[
+                            "isolation response",
+                            "ha isolation response",
+                            "default isolation response",
+                            "host isolation response",
+                        ],
+                    )
+                    .and_then(parse_isolation_response);
+            }
+        }
+    }
+    if ha_enabled.is_none() && drs_enabled.is_none() && restart.is_none() && isolation.is_none() {
+        return None;
+    }
+    Some(HaPolicy {
+        source_ha_enabled: ha_enabled,
+        source_drs_enabled: drs_enabled,
+        source_default_restart_priority: restart.unwrap_or_default(),
+        source_default_isolation_response: isolation.unwrap_or_default(),
+        ..HaPolicy::default()
+    })
+}
+
+fn split_list(raw: &str) -> Vec<String> {
+    raw.split([',', ';', '\n', '|'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// Liest DRS-Regeln aus einem optionalen `vRules`/`DRS Rules`-Blatt und bildet VM-Namen
+/// strikt auf `stable_id`s ab (mehrdeutige Namen werden nie geraten).
+fn parse_rules_tables(
+    tables: &[SheetTable],
+    vms: &[VmPlan],
+    name_to_indices: &HashMap<String, Vec<usize>>,
+    diags: &mut Vec<Diagnostic>,
+) -> Vec<PlacementRule> {
+    let mut rules: Vec<PlacementRule> = Vec::new();
+    let mut used_ids: HashSet<String> = HashSet::new();
+    for table in tables {
+        let idx = HeaderIndex::new(&table.headers);
+        for (row_num, row) in table.rows.iter().enumerate() {
+            if row.iter().all(|c| c.trim().is_empty()) {
+                continue;
+            }
+            let label = format!("vRules:row-{}", row_num + 2);
+            let name = idx
+                .get(row, &["name", "rule", "rule name"])
+                .unwrap_or("rule")
+                .to_string();
+            let cluster = idx.get(row, &["cluster", "cluster name"]).unwrap_or("");
+            let type_raw = idx
+                .get(row, &["type", "rule type", "kind"])
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let hosts = idx
+                .get(
+                    row,
+                    &[
+                        "hosts",
+                        "host group",
+                        "host names",
+                        "host groups",
+                        "vm host",
+                    ],
+                )
+                .map(split_list)
+                .unwrap_or_default();
+            let vm_names = idx
+                .get(
+                    row,
+                    &["vms", "vm names", "vm", "virtual machines", "vm group"],
+                )
+                .map(split_list)
+                .unwrap_or_default();
+
+            let is_host_rule =
+                type_raw.contains("host") || (!hosts.is_empty() && type_raw.is_empty());
+            let anti = type_raw.contains("anti")
+                || type_raw.contains("separate")
+                || type_raw.contains("not run")
+                || type_raw.contains("must not")
+                || type_raw.contains("should not");
+            let kind = if is_host_rule {
+                if anti {
+                    PlacementRuleKind::VmHostAntiAffinity
+                } else {
+                    PlacementRuleKind::VmHostAffinity
+                }
+            } else if anti {
+                PlacementRuleKind::VmVmAntiAffinity
+            } else if type_raw.contains("affin") || type_raw.contains("together") {
+                PlacementRuleKind::VmVmAffinity
+            } else {
+                diags.push(diagnostics::warning(
+                    MIG_PARSE_PARTIAL_DATA,
+                    label,
+                    "parser",
+                    format!("DRS-Regel '{name}' hat einen unbekannten Typ '{type_raw}' und wurde uebersprungen."),
+                    "Der Regeltyp enthaelt weder 'affinity' noch 'anti' oder 'host'.",
+                    "Regel im Cluster-Planer manuell anlegen.",
+                ));
+                continue;
+            };
+
+            let enabled = idx
+                .get(row, &["enabled", "active"])
+                .and_then(parse_bool)
+                .unwrap_or(true);
+            let mandatory = idx
+                .get(row, &["mandatory", "must", "required"])
+                .and_then(parse_bool);
+            let enforcement = match mandatory {
+                Some(true) => RuleEnforcement::Must,
+                Some(false) => RuleEnforcement::Should,
+                None => {
+                    if type_raw.contains("must") {
+                        RuleEnforcement::Must
+                    } else if type_raw.contains("should") || is_host_rule {
+                        RuleEnforcement::Should
+                    } else {
+                        // vSphere erzwingt VM-VM-Regeln immer hart.
+                        RuleEnforcement::Must
+                    }
+                }
+            };
+
+            let mut vm_ids: Vec<String> = Vec::new();
+            for vm_name in &vm_names {
+                match name_to_indices.get(vm_name.as_str()) {
+                    Some(ix) if ix.len() == 1 => {
+                        let id = vms[ix[0]].stable_id.clone();
+                        if !vm_ids.contains(&id) {
+                            vm_ids.push(id);
+                        }
+                    }
+                    Some(_) => diags.push(diagnostics::warning(
+                        MIG_PARSE_AMBIGUOUS_ID,
+                        label.clone(),
+                        "parser",
+                        format!("VM-Name '{vm_name}' in DRS-Regel '{name}' ist mehrdeutig und wird ignoriert."),
+                        "Mehrere VMs tragen denselben Anzeigenamen.",
+                        "Regel nach dem Import mit der eindeutigen VM-ID anlegen.",
+                    )),
+                    None => diags.push(diagnostics::warning(
+                        MIG_PARSE_PARTIAL_DATA,
+                        label.clone(),
+                        "parser",
+                        format!("VM '{vm_name}' aus DRS-Regel '{name}' ist nicht im vInfo-Blatt enthalten und wird ignoriert."),
+                        "Die Regel verweist auf eine VM ausserhalb des Exports.",
+                        "Export vervollstaendigen oder die Regel pruefen.",
+                    )),
+                }
+            }
+
+            let mut rule_id = format!("rule-{}-{}", slugify_id(cluster), slugify_id(&name));
+            let base = rule_id.clone();
+            let mut n = 2u32;
+            while !used_ids.insert(rule_id.clone()) {
+                rule_id = format!("{base}-{n}");
+                n += 1;
+            }
+
+            rules.push(PlacementRule {
+                rule_id,
+                name,
+                kind,
+                enforcement,
+                enabled,
+                vm_ids,
+                nodes: Vec::new(),
+                source_hosts: if is_host_rule { hosts } else { Vec::new() },
+                origin: RuleOrigin::Rvtools,
+            });
+        }
+    }
+    rules
 }

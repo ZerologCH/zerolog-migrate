@@ -5,6 +5,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use futures_util::TryStreamExt;
+use migrate_core::cluster::{
+    HaIsolationResponse, HaPolicy, HaRestartPriority, PlacementRule, PlacementRuleKind,
+    RuleEnforcement, RuleOrigin, VmHaSettings,
+};
 use migrate_core::models::{
     DiskControllerType, FirmwareType, GuestOsFamily, LicenseStatus, PowerState, SourceDisk,
     SourceNic, SourceProviderType, VlanMode, VmPlan, VmTargetConfig, VmwareToolsStatus,
@@ -19,12 +23,16 @@ use crate::error::{
     MIG_SRC_LICENSE_EXPORT_DENIED,
 };
 use crate::providers::traits::{
-    DiskByteStream, ExportDiskDescriptor, ExportLease, SourceCapabilities, SourceControl,
-    SourceExport, SourceInventory,
+    DiskByteStream, ExportDiskDescriptor, ExportLease, SourceCapabilities, SourceClusterInventory,
+    SourceControl, SourceExport, SourceInventory,
 };
 use crate::security::{
     validate_outbound_url, validate_redirect_target, SecretVault, StoredCredential, TlsPinPolicy,
 };
+
+/// Warm-Migration (CBT/Snapshot/Delta) als Kindmodul, damit es die Session-Interna mitnutzt.
+#[path = "vmware_cbt.rs"]
+pub mod cbt;
 
 #[derive(Debug, Clone)]
 pub struct VmwareConfig {
@@ -519,7 +527,9 @@ impl SourceInventory for VmwareClient {
       <pathSet>config.guestId</pathSet>
       <pathSet>config.guestFullName</pathSet>
       <pathSet>config.hardware.device</pathSet>
-      <pathSet>snapshot</pathSet>"#,
+      <pathSet>snapshot</pathSet>
+      <pathSet>runtime.host</pathSet>
+      <pathSet>config.changeTrackingEnabled</pathSet>"#,
             );
             if include_extended && supports_secure_boot_prop {
                 path_sets
@@ -598,6 +608,15 @@ impl SourceInventory for VmwareClient {
         let _ = self.soap_call(&destroy_body, false).await;
 
         retrieve_result?;
+
+        // vCenter: Host/Cluster/Datacenter-Zuordnung, HA-Einstellungen pro VM (best-effort;
+        // Discovery bleibt auch ohne Cluster-Leserechte nutzbar).
+        if sc.is_vcenter() {
+            match self.fetch_vcenter_topology(&sc).await {
+                Ok(topo) => topo.enrich_vms(&mut all_vms),
+                Err(e) => tracing::warn!("vCenter-Topologie nicht lesbar: {e}"),
+            }
+        }
         Ok(all_vms)
     }
 
@@ -1277,6 +1296,8 @@ fn parse_vmware_vm_objects(
     let mut guest_id: Option<String> = None;
     let mut guest_os: Option<String> = None;
     let mut has_snapshots: Option<bool> = None;
+    let mut host_moref: Option<String> = None;
+    let mut change_tracking: Option<bool> = None;
 
     // Hardware-Device-Parsing (Controllers, VirtualDisk, VirtualEthernetCard, TPM, Passthrough)
     let mut has_hardware_devices = false;
@@ -1330,6 +1351,8 @@ fn parse_vmware_vm_objects(
                     guest_id = None;
                     guest_os = None;
                     has_snapshots = None;
+                    host_moref = None;
+                    change_tracking = None;
                     has_hardware_devices = false;
                     controllers.clear();
                     parsed_disks.clear();
@@ -1430,6 +1453,11 @@ fn parse_vmware_vm_objects(
                                     secure_boot = Some(val.eq_ignore_ascii_case("true"));
                                 }
                                 "config.guestId" => guest_id = Some(val.to_string()),
+                                // Vorlaeufig Host-MoRef; `inventory()` loest auf vCenter zu Namen auf.
+                                "runtime.host" => host_moref = Some(val.to_string()),
+                                "config.changeTrackingEnabled" => {
+                                    change_tracking = Some(val.eq_ignore_ascii_case("true"));
+                                }
                                 "config.guestFullName" => guest_os = Some(val.to_string()),
                                 _ => {}
                             },
@@ -1521,7 +1549,7 @@ fn parse_vmware_vm_objects(
                             selected: true,
                             datacenter_id: None,
                             cluster_id: None,
-                            host_id: None,
+                            host_id: host_moref.clone(),
                             resource_pool: None,
                             tags: Vec::new(),
                             power_state,
@@ -1551,6 +1579,8 @@ fn parse_vmware_vm_objects(
                             disks,
                             nics,
                             target_config: VmTargetConfig::default(),
+                            ha: None,
+                            change_tracking_enabled: change_tracking,
                         });
                     }
                 } else if in_obj {
@@ -1711,6 +1741,682 @@ fn infer_os_family(guest_full_name: Option<&str>, guest_id: Option<&str>) -> Gue
         GuestOsFamily::Bsd
     } else {
         GuestOsFamily::Unknown
+    }
+}
+
+// ============================================================================
+// Phase 3: vCenter-Topologie, HA/DRS-Discovery (ClusterComputeResource)
+// ============================================================================
+
+/// Minimaler XML-Baum fuer tief verschachtelte vSphere-Datenobjekte (`ClusterConfigInfoEx`).
+#[derive(Debug, Clone, Default)]
+struct XmlNode {
+    name: String,
+    /// `xsi:type` (Datenobjekt-Typ, z. B. `ClusterAntiAffinityRuleSpec`).
+    xsi_type: Option<String>,
+    /// Unqualifiziertes `type`-Attribut (MoRef-Typ, z. B. `VirtualMachine`).
+    mo_type: Option<String>,
+    text: String,
+    children: Vec<XmlNode>,
+}
+
+impl XmlNode {
+    fn child(&self, name: &str) -> Option<&XmlNode> {
+        self.children.iter().find(|c| c.name == name)
+    }
+
+    fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a XmlNode> + 'a {
+        self.children.iter().filter(move |c| c.name == name)
+    }
+
+    fn path_text(&self, path: &[&str]) -> Option<String> {
+        let mut cur = self;
+        for p in path {
+            cur = cur.child(p)?;
+        }
+        let t = cur.text.trim();
+        (!t.is_empty()).then(|| t.to_string())
+    }
+
+    fn path_bool(&self, path: &[&str]) -> Option<bool> {
+        self.path_text(path).map(|t| t.eq_ignore_ascii_case("true"))
+    }
+
+    fn texts(&self, name: &str) -> Vec<String> {
+        self.children_named(name)
+            .map(|c| c.text.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect()
+    }
+
+    fn find_all<'a>(&'a self, name: &str, out: &mut Vec<&'a XmlNode>) {
+        for c in &self.children {
+            if c.name == name {
+                out.push(c);
+            } else {
+                c.find_all(name, out);
+            }
+        }
+    }
+}
+
+fn parse_xml_tree(xml: &str) -> Option<XmlNode> {
+    let mut reader = Reader::from_str(xml);
+    let mut buf = Vec::new();
+    let mut stack: Vec<XmlNode> = vec![XmlNode {
+        name: "#root".to_string(),
+        ..XmlNode::default()
+    }];
+    let start_node = |e: &quick_xml::events::BytesStart<'_>| {
+        let mut node = XmlNode {
+            name: local_name(e.name().as_ref()),
+            ..XmlNode::default()
+        };
+        for attr in e.attributes().flatten() {
+            let key = String::from_utf8_lossy(attr.key.as_ref()).to_string();
+            let Ok(val) = attr.unescape_value() else {
+                continue;
+            };
+            let unq = val.rsplit(':').next().unwrap_or(val.as_ref()).to_string();
+            if key == "type" {
+                node.mo_type = Some(unq);
+            } else if key.ends_with(":type") {
+                node.xsi_type = Some(unq);
+            }
+        }
+        node
+    };
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => stack.push(start_node(&e)),
+            Ok(Event::Empty(e)) => {
+                let node = start_node(&e);
+                stack.last_mut()?.children.push(node);
+            }
+            Ok(Event::Text(e)) => {
+                if let Ok(t) = e.unescape() {
+                    stack.last_mut()?.text.push_str(&t);
+                }
+            }
+            Ok(Event::End(_)) => {
+                let node = stack.pop()?;
+                stack.last_mut()?.children.push(node);
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => return None,
+            _ => {}
+        }
+        buf.clear();
+    }
+    stack.into_iter().next()
+}
+
+/// Ein `ObjectContent` aus `RetrievePropertiesEx`.
+#[derive(Debug, Clone)]
+struct ObjectContent {
+    moref: String,
+    props: HashMap<String, XmlNode>,
+}
+
+fn parse_object_contents(xml: &str, wanted_type: &str) -> Vec<ObjectContent> {
+    let Some(tree) = parse_xml_tree(xml) else {
+        return Vec::new();
+    };
+    let mut objects = Vec::new();
+    tree.find_all("objects", &mut objects);
+    objects
+        .into_iter()
+        .filter_map(|o| {
+            let obj = o.child("obj")?;
+            if obj.mo_type.as_deref() != Some(wanted_type) {
+                return None;
+            }
+            let mut props = HashMap::new();
+            for ps in o.children_named("propSet") {
+                if let (Some(n), Some(v)) = (ps.path_text(&["name"]), ps.child("val")) {
+                    props.insert(n, v.clone());
+                }
+            }
+            Some(ObjectContent {
+                moref: obj.text.trim().to_string(),
+                props,
+            })
+        })
+        .collect()
+}
+
+/// Kanonische VM-ID wie in `parse_vmware_vm_objects` (`<instanceUuid>:<moref>`).
+fn vm_stable_id(instance_uuid: Option<&str>, moref: &str) -> String {
+    match instance_uuid {
+        Some(iu) => format!("{iu}:{moref}"),
+        None => moref.to_string(),
+    }
+}
+
+/// vSphere `ClusterDasVmSettingsRestartPriority` -> kanonisches Modell.
+pub fn map_restart_priority(raw: &str) -> HaRestartPriority {
+    match raw.trim() {
+        "disabled" => HaRestartPriority::Disabled,
+        "lowest" => HaRestartPriority::Lowest,
+        "low" => HaRestartPriority::Low,
+        "medium" => HaRestartPriority::Medium,
+        "high" => HaRestartPriority::High,
+        "highest" => HaRestartPriority::Highest,
+        _ => HaRestartPriority::ClusterDefault,
+    }
+}
+
+/// vSphere `ClusterDasVmSettingsIsolationResponse` -> kanonisches Modell.
+pub fn map_isolation_response(raw: &str) -> HaIsolationResponse {
+    match raw.trim() {
+        "none" => HaIsolationResponse::None,
+        "powerOff" => HaIsolationResponse::PowerOff,
+        "shutdown" => HaIsolationResponse::Shutdown,
+        _ => HaIsolationResponse::ClusterDefault,
+    }
+}
+
+#[derive(Debug, Clone)]
+enum RawDrsRule {
+    VmVm {
+        anti: bool,
+        key: String,
+        name: String,
+        enabled: bool,
+        mandatory: bool,
+        vms: Vec<String>,
+    },
+    VmHost {
+        key: String,
+        name: String,
+        enabled: bool,
+        mandatory: bool,
+        vm_group: String,
+        affine_host_group: Option<String>,
+        anti_affine_host_group: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+struct ClusterTopology {
+    moref: String,
+    name: String,
+    datacenter: Option<String>,
+    hosts: Vec<String>,
+    das_enabled: Option<bool>,
+    drs_enabled: Option<bool>,
+    default_restart: HaRestartPriority,
+    default_isolation: HaIsolationResponse,
+    vm_monitoring: Option<String>,
+    vm_overrides: HashMap<String, VmHaSettings>,
+    rules: Vec<RawDrsRule>,
+    vm_groups: HashMap<String, Vec<String>>,
+    host_groups: HashMap<String, Vec<String>>,
+}
+
+fn parse_cluster_topology(obj: &ObjectContent, datacenter: Option<&str>) -> ClusterTopology {
+    let mut c = ClusterTopology {
+        moref: obj.moref.clone(),
+        name: obj
+            .props
+            .get("name")
+            .map(|v| v.text.trim().to_string())
+            .unwrap_or_else(|| obj.moref.clone()),
+        datacenter: datacenter.map(String::from),
+        ..ClusterTopology::default()
+    };
+    if let Some(h) = obj.props.get("host") {
+        c.hosts = h.texts("ManagedObjectReference");
+    }
+    let Some(cfg) = obj.props.get("configurationEx") else {
+        return c;
+    };
+    if let Some(das) = cfg.child("dasConfig") {
+        c.das_enabled = das.path_bool(&["enabled"]);
+        c.vm_monitoring = das.path_text(&["vmMonitoring"]);
+        if let Some(v) = das.path_text(&["defaultVmSettings", "restartPriority"]) {
+            c.default_restart = map_restart_priority(&v);
+        }
+        if let Some(v) = das.path_text(&["defaultVmSettings", "isolationResponse"]) {
+            c.default_isolation = map_isolation_response(&v);
+        }
+    }
+    c.drs_enabled = cfg.path_bool(&["drsConfig", "enabled"]);
+    for dvc in cfg.children_named("dasVmConfig") {
+        let Some(vm) = dvc.path_text(&["key"]) else {
+            continue;
+        };
+        // `dasSettings` ist ab vSphere 4.0 massgeblich; die Top-Level-Felder sind deprecated.
+        let rp = dvc
+            .path_text(&["dasSettings", "restartPriority"])
+            .or_else(|| dvc.path_text(&["restartPriority"]))
+            .map(|v| map_restart_priority(&v))
+            .unwrap_or_default();
+        let ir = dvc
+            .path_text(&["dasSettings", "isolationResponse"])
+            .or_else(|| dvc.path_text(&["isolationResponse"]))
+            .map(|v| map_isolation_response(&v))
+            .unwrap_or_default();
+        let mon = dvc
+            .path_text(&["dasSettings", "vmToolsMonitoringSettings", "vmMonitoring"])
+            .or_else(|| c.vm_monitoring.clone());
+        c.vm_overrides.insert(
+            vm,
+            VmHaSettings {
+                restart_priority: rp,
+                isolation_response: ir,
+                vm_monitoring: mon,
+            },
+        );
+    }
+    for g in cfg.children_named("group") {
+        let Some(name) = g.path_text(&["name"]) else {
+            continue;
+        };
+        match g.xsi_type.as_deref() {
+            Some("ClusterVmGroup") => {
+                c.vm_groups.insert(name, g.texts("vm"));
+            }
+            Some("ClusterHostGroup") => {
+                c.host_groups.insert(name, g.texts("host"));
+            }
+            _ => {}
+        }
+    }
+    for r in cfg.children_named("rule") {
+        let key = r.path_text(&["key"]).unwrap_or_default();
+        let name = r.path_text(&["name"]).unwrap_or_else(|| key.clone());
+        let enabled = r.path_bool(&["enabled"]).unwrap_or(true);
+        let mandatory = r.path_bool(&["mandatory"]).unwrap_or(false);
+        match r.xsi_type.as_deref() {
+            Some(t @ ("ClusterAntiAffinityRuleSpec" | "ClusterAffinityRuleSpec")) => {
+                c.rules.push(RawDrsRule::VmVm {
+                    anti: t == "ClusterAntiAffinityRuleSpec",
+                    key,
+                    name,
+                    enabled,
+                    mandatory,
+                    vms: r.texts("vm"),
+                });
+            }
+            Some("ClusterVmHostRuleInfo") => {
+                c.rules.push(RawDrsRule::VmHost {
+                    key,
+                    name,
+                    enabled,
+                    mandatory,
+                    vm_group: r.path_text(&["vmGroupName"]).unwrap_or_default(),
+                    affine_host_group: r.path_text(&["affineHostGroupName"]),
+                    anti_affine_host_group: r.path_text(&["antiAffineHostGroupName"]),
+                });
+            }
+            // ClusterDependencyRuleInfo u. a. haben kein PVE-Gegenstueck.
+            _ => {}
+        }
+    }
+    c
+}
+
+fn sanitize_rule_id(raw: &str) -> String {
+    let s: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = s.trim_matches('-');
+    let mut out = String::new();
+    for ch in trimmed.chars() {
+        if ch == '-' && out.ends_with('-') {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Gesamte vCenter-Topologie (Datacenter -> Cluster -> Hosts) inkl. HA/DRS.
+#[derive(Debug, Clone, Default)]
+struct VcenterTopology {
+    instance_uuid: Option<String>,
+    host_names: HashMap<String, String>,
+    host_cluster: HashMap<String, String>,
+    host_dc: HashMap<String, String>,
+    clusters: Vec<ClusterTopology>,
+}
+
+impl VcenterTopology {
+    fn cluster_by_moref(&self, moref: &str) -> Option<&ClusterTopology> {
+        self.clusters.iter().find(|c| c.moref == moref)
+    }
+
+    /// Setzt `datacenter_id`/`cluster_id`/`host_id` (Namen wie bei RVTools) und `ha`.
+    fn enrich_vms(&self, vms: &mut [VmPlan]) {
+        for vm in vms.iter_mut() {
+            let Some(host_moref) = vm.host_id.clone() else {
+                continue;
+            };
+            if let Some(dc) = self.host_dc.get(&host_moref) {
+                vm.datacenter_id = Some(dc.clone());
+            }
+            if let Some(name) = self.host_names.get(&host_moref) {
+                vm.host_id = Some(name.clone());
+            }
+            let Some(cluster) = self
+                .host_cluster
+                .get(&host_moref)
+                .and_then(|m| self.cluster_by_moref(m))
+            else {
+                continue;
+            };
+            vm.cluster_id = Some(cluster.name.clone());
+            if vm.datacenter_id.is_none() {
+                vm.datacenter_id = cluster.datacenter.clone();
+            }
+            if cluster.das_enabled == Some(true) {
+                let moref = vm.moref.clone().unwrap_or_default();
+                let settings = cluster
+                    .vm_overrides
+                    .get(&moref)
+                    .cloned()
+                    .unwrap_or_else(|| VmHaSettings {
+                        restart_priority: HaRestartPriority::ClusterDefault,
+                        isolation_response: HaIsolationResponse::ClusterDefault,
+                        vm_monitoring: cluster.vm_monitoring.clone(),
+                    });
+                let effective_disabled = settings.restart_priority == HaRestartPriority::Disabled
+                    || (settings.restart_priority == HaRestartPriority::ClusterDefault
+                        && cluster.default_restart == HaRestartPriority::Disabled);
+                // Split-Brain-Warnung im Validator (MIG-VM-HA-ACTIVE).
+                vm.ha_automation_active = Some(!effective_disabled);
+                vm.ha = Some(settings);
+            } else if cluster.das_enabled == Some(false) {
+                vm.ha_automation_active = Some(false);
+            }
+        }
+    }
+
+    fn ha_policy_and_rules(&self) -> (Option<HaPolicy>, Vec<PlacementRule>) {
+        if self.clusters.is_empty() {
+            return (None, Vec::new());
+        }
+        let mut sorted: Vec<&ClusterTopology> = self.clusters.iter().collect();
+        sorted.sort_by(|a, b| a.name.cmp(&b.name));
+        // Plan-Ebene kennt nur eine Policy: Defaults vom ersten HA-aktiven Cluster (nach Name).
+        let primary = sorted
+            .iter()
+            .find(|c| c.das_enabled == Some(true))
+            .copied()
+            .unwrap_or(sorted[0]);
+        let policy = HaPolicy {
+            source_ha_enabled: Some(sorted.iter().any(|c| c.das_enabled == Some(true))),
+            source_drs_enabled: Some(sorted.iter().any(|c| c.drs_enabled == Some(true))),
+            source_default_restart_priority: primary.default_restart,
+            source_default_isolation_response: primary.default_isolation,
+            ..HaPolicy::default()
+        };
+
+        let iu = self.instance_uuid.as_deref();
+        let to_ids = |morefs: &[String]| -> Vec<String> {
+            morefs.iter().map(|m| vm_stable_id(iu, m)).collect()
+        };
+        let mut rules = Vec::new();
+        for c in &sorted {
+            for raw in &c.rules {
+                match raw {
+                    RawDrsRule::VmVm {
+                        anti,
+                        key,
+                        name,
+                        enabled,
+                        mandatory,
+                        vms,
+                    } => rules.push(PlacementRule {
+                        rule_id: sanitize_rule_id(&format!(
+                            "drs-{}-{}",
+                            c.name,
+                            if key.is_empty() { name } else { key }
+                        )),
+                        name: name.clone(),
+                        kind: if *anti {
+                            PlacementRuleKind::VmVmAntiAffinity
+                        } else {
+                            PlacementRuleKind::VmVmAffinity
+                        },
+                        enforcement: if *mandatory {
+                            RuleEnforcement::Must
+                        } else {
+                            RuleEnforcement::Should
+                        },
+                        enabled: *enabled,
+                        vm_ids: to_ids(vms),
+                        nodes: Vec::new(),
+                        source_hosts: Vec::new(),
+                        origin: RuleOrigin::VsphereDrs,
+                    }),
+                    RawDrsRule::VmHost {
+                        key,
+                        name,
+                        enabled,
+                        mandatory,
+                        vm_group,
+                        affine_host_group,
+                        anti_affine_host_group,
+                    } => {
+                        let (kind, host_group) =
+                            match (affine_host_group.as_ref(), anti_affine_host_group.as_ref()) {
+                                (Some(g), _) => (PlacementRuleKind::VmHostAffinity, g),
+                                (None, Some(g)) => (PlacementRuleKind::VmHostAntiAffinity, g),
+                                (None, None) => continue,
+                            };
+                        let vms = c.vm_groups.get(vm_group).cloned().unwrap_or_default();
+                        let mut hosts: Vec<String> = c
+                            .host_groups
+                            .get(host_group)
+                            .map(|hs| {
+                                hs.iter()
+                                    .map(|h| self.host_names.get(h).cloned().unwrap_or(h.clone()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        hosts.sort();
+                        rules.push(PlacementRule {
+                            rule_id: sanitize_rule_id(&format!(
+                                "drs-{}-{}",
+                                c.name,
+                                if key.is_empty() { name } else { key }
+                            )),
+                            name: name.clone(),
+                            kind,
+                            enforcement: if *mandatory {
+                                RuleEnforcement::Must
+                            } else {
+                                RuleEnforcement::Should
+                            },
+                            enabled: *enabled,
+                            vm_ids: to_ids(&vms),
+                            nodes: Vec::new(),
+                            source_hosts: hosts,
+                            origin: RuleOrigin::VsphereDrs,
+                        });
+                    }
+                }
+            }
+        }
+        rules.sort_by(|a, b| a.rule_id.cmp(&b.rule_id));
+        (Some(policy), rules)
+    }
+}
+
+impl VmwareClient {
+    /// ContainerView ueber `obj_type` unterhalb `container` lesen (inkl. Paging, View-Cleanup).
+    async fn retrieve_container_objects(
+        &self,
+        sc: &ServiceContentRefs,
+        container_type: &str,
+        container: &str,
+        obj_type: &str,
+        paths: &[&str],
+    ) -> Result<Vec<ObjectContent>, RunnerError> {
+        let view_body = format!(
+            r#"<CreateContainerView xmlns="urn:vim25">
+  <_this type="ViewManager">{}</_this>
+  <container type="{}">{}</container>
+  <type>{}</type>
+  <recursive>true</recursive>
+</CreateContainerView>"#,
+            xml_escape(&sc.view_manager),
+            xml_escape(container_type),
+            xml_escape(container),
+            xml_escape(obj_type)
+        );
+        let view_xml = self.soap_call(&view_body, false).await?;
+        let view_id = extract_xml_tag_text(&view_xml, "returnval").ok_or_else(|| {
+            RunnerError::Provider(format!(
+                "CreateContainerView ({obj_type}) ohne View-Referenz."
+            ))
+        })?;
+        let path_sets: String = paths
+            .iter()
+            .map(|p| format!("<pathSet>{}</pathSet>", xml_escape(p)))
+            .collect();
+        let body = format!(
+            r#"<RetrievePropertiesEx xmlns="urn:vim25">
+  <_this type="PropertyCollector">{}</_this>
+  <specSet>
+    <propSet><type>{}</type>{path_sets}</propSet>
+    <objectSet>
+      <obj type="ContainerView">{}</obj>
+      <skip>true</skip>
+      <selectSet xsi:type="TraversalSpec" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+        <name>traverseEntities</name>
+        <type>ContainerView</type>
+        <path>view</path>
+        <skip>false</skip>
+      </selectSet>
+    </objectSet>
+  </specSet>
+  <options><maxObjects>100</maxObjects></options>
+</RetrievePropertiesEx>"#,
+            xml_escape(&sc.property_collector),
+            xml_escape(obj_type),
+            xml_escape(&view_id)
+        );
+        let result: Result<Vec<ObjectContent>, RunnerError> = async {
+            let mut out = Vec::new();
+            let mut xml = self.soap_call(&body, false).await?;
+            loop {
+                out.extend(parse_object_contents(&xml, obj_type));
+                match extract_xml_tag_text(&xml, "token").filter(|t| !t.trim().is_empty()) {
+                    Some(token) => {
+                        let cont = format!(
+                            r#"<ContinueRetrievePropertiesEx xmlns="urn:vim25"><_this type="PropertyCollector">{}</_this><token>{}</token></ContinueRetrievePropertiesEx>"#,
+                            xml_escape(&sc.property_collector),
+                            xml_escape(&token)
+                        );
+                        xml = self.soap_call(&cont, false).await?;
+                    }
+                    None => break,
+                }
+            }
+            Ok(out)
+        }
+        .await;
+        let destroy_body = format!(
+            r#"<DestroyView xmlns="urn:vim25"><_this type="ContainerView">{}</_this></DestroyView>"#,
+            xml_escape(&view_id)
+        );
+        let _ = self.soap_call(&destroy_body, false).await;
+        result
+    }
+
+    /// Liest Datacenter, Hosts und Cluster (inkl. `configurationEx`) eines vCenters.
+    async fn fetch_vcenter_topology(
+        &self,
+        sc: &ServiceContentRefs,
+    ) -> Result<VcenterTopology, RunnerError> {
+        let mut topo = VcenterTopology {
+            instance_uuid: sc.instance_uuid.clone(),
+            ..VcenterTopology::default()
+        };
+        let dcs = self
+            .retrieve_container_objects(sc, "Folder", &sc.root_folder, "Datacenter", &["name"])
+            .await?;
+        for dc in dcs {
+            let dc_name = dc
+                .props
+                .get("name")
+                .map(|v| v.text.trim().to_string())
+                .unwrap_or_else(|| dc.moref.clone());
+            let hosts = self
+                .retrieve_container_objects(
+                    sc,
+                    "Datacenter",
+                    &dc.moref,
+                    "HostSystem",
+                    &["name", "parent"],
+                )
+                .await?;
+            for h in &hosts {
+                let name = h
+                    .props
+                    .get("name")
+                    .map(|v| v.text.trim().to_string())
+                    .unwrap_or_else(|| h.moref.clone());
+                topo.host_names.insert(h.moref.clone(), name);
+                topo.host_dc.insert(h.moref.clone(), dc_name.clone());
+                if let Some(parent) = h.props.get("parent") {
+                    if parent.mo_type.as_deref() == Some("ClusterComputeResource") {
+                        topo.host_cluster
+                            .insert(h.moref.clone(), parent.text.trim().to_string());
+                    }
+                }
+            }
+            let clusters = self
+                .retrieve_container_objects(
+                    sc,
+                    "Datacenter",
+                    &dc.moref,
+                    "ClusterComputeResource",
+                    &["name", "host", "configurationEx"],
+                )
+                .await?;
+            for c in &clusters {
+                let parsed = parse_cluster_topology(c, Some(&dc_name));
+                // Host->Cluster auch ueber `host[]` absichern (falls `parent` fehlt).
+                for h in &parsed.hosts {
+                    topo.host_cluster
+                        .entry(h.clone())
+                        .or_insert_with(|| parsed.moref.clone());
+                }
+                topo.clusters.push(parsed);
+            }
+        }
+        Ok(topo)
+    }
+}
+
+#[async_trait]
+impl SourceClusterInventory for VmwareClient {
+    async fn cluster_ha_inventory(
+        &self,
+    ) -> Result<(Option<HaPolicy>, Vec<PlacementRule>), RunnerError> {
+        self.ensure_logged_in().await?;
+        let sc = self
+            .service_instance
+            .read()
+            .expect("service_instance lock")
+            .clone();
+        // Standalone-ESXi hat keine ClusterComputeResource-Objekte: kein Fehler, nur leer.
+        if !sc.is_vcenter() {
+            return Ok((None, Vec::new()));
+        }
+        let topo = self.fetch_vcenter_topology(&sc).await?;
+        Ok(topo.ha_policy_and_rules())
     }
 }
 

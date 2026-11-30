@@ -1,4 +1,5 @@
 import init, {
+  apply_placement_json,
   auto_map_plan_json,
   compute_plan_digest_str,
   core_version,
@@ -9,13 +10,22 @@ import init, {
   parse_rvtools_csv_bundle_json,
   parse_rvtools_xlsx_json,
   parse_vmx_json,
+  plan_cutover_json,
+  sample_cluster_plan_json,
   sample_plan_json,
+  solve_placement_json,
+  translate_ha_json,
   validate_plan_json,
 } from '../wasm-pkg/migrate_wasm.js';
 import wasmUrl from '../wasm-pkg/migrate_wasm_bg.wasm?url';
 
 export type WorkerMethod =
   | 'samplePlan'
+  | 'sampleClusterPlan'
+  | 'solvePlacement'
+  | 'applyPlacement'
+  | 'translateHa'
+  | 'planCutover'
   | 'parseRvtoolsXlsx'
   | 'parseRvtoolsCsvBundle'
   | 'parseVmx'
@@ -73,6 +83,23 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         break;
       case 'samplePlan':
         result = JSON.parse(sample_plan_json());
+        break;
+      case 'sampleClusterPlan':
+        result = JSON.parse(sample_cluster_plan_json());
+        break;
+      case 'solvePlacement':
+        result = JSON.parse(solve_placement_json(JSON.stringify(payload)));
+        break;
+      case 'applyPlacement':
+        result = JSON.parse(apply_placement_json(JSON.stringify(payload)));
+        break;
+      case 'translateHa': {
+        const args = payload as { plan: unknown; pveMajor: number };
+        result = JSON.parse(translate_ha_json(JSON.stringify(args.plan), args.pveMajor));
+        break;
+      }
+      case 'planCutover':
+        result = JSON.parse(plan_cutover_json(JSON.stringify(payload)));
         break;
       case 'parseRvtoolsXlsx': {
         const bytes = payload instanceof Uint8Array ? payload : new Uint8Array(payload as ArrayBuffer);

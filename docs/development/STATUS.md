@@ -1,6 +1,6 @@
 # ZeroLog Migrate: Entwicklungsstatus
 
-Stand: 2026-11-29
+Stand: 2026-11-30
 
 ## Meilensteine
 
@@ -11,7 +11,8 @@ Stand: 2026-11-29
 | M2 | Real im isolierten Multi-Version-Lab verifiziert (ESXi 6.7/7.0/8.0 -> PVE 7.4/8.4/9.3.1) | `migrate-runner` VMware SOAP/`HttpNfcLease` (6.0–9.0, monotoner Multi-Disk-Progress) & PVE-REST-Provider (6.x–9.x, Ticket/CSRF & API-Token inkl. `SDN.Use`, `content=iso`/`content=import` + Cleanup), reales `qemu-img`, 47/47 Rust-Tests, 5/5 reale Lab-Migrationen (BIOS, UEFI, 2-Disk, `lvmthin`, `dir`, echter Guest-Boot) | `virt-v2v`/Windows-VirtIO (`B-004`) sowie vCenter/PVE-6.x/NFS/ZFS/Ceph separat `unverified` |
 | M3 | Real im isolierten Lab verifiziert (Backup/Restore, Rollback, Lock, Fail-Safe; Linux) | `orchestrator_and_faults` (7/7) + reale Lab-Laeufe: SHA-256-Backup-Verify, Dual-Mode-Restore (`neutral_vmware` + `proxmox_staging`), Phased Rollback (`--rollback-after-verify`), Per-VM-Lock, Powered-on Fail-Safe ohne VMware Tools, Quell-VM unveraendert | Reale Windows-Guest-Abnahme (`B-004`) weiterhin `unverified` |
 | M4 | Verifiziert (MIT-Lizenz, Security, Docs, Runbooks, realer Docker-Build + Smoke-Test, Lab-Harness) | `LICENSE` (`MIT`), `api_and_security` (4/4), Live-Runner HTTP-API-Check, PVE 8.1+ `SDN.Use`-Preflight, realer Multi-Stage-`docker build` + Non-Root-Container-Smoke-Test (`B-003` geloest), `cargo clippy -- -D warnings`, `cargo fmt --check`, Web-UI GitHub-/MIT-Links (0 Requests beim Laden) | Digest-Pinning der Base-Images vor formellem Release-Tag |
-| M5 | Nicht begonnen (separat freizugeben) | Architektur-Grenzen dokumentiert (`appliance/README.md`, Warm-Migration explizit deaktiviert) | Separate Freigabe fuer VDDK/CBT und Appliance noetig |
+| M5 | Warm-Migration real im isolierten Lab verifiziert (ESXi 8.0.3 Direct -> PVE 9.3) | CBT + Snapshots ohne VDDK: Pre-Copy, Online-Deltas, Final-Delta, Klonpfad fuer Standalone-ESXi, automatischer Cold-Fallback; 10 Stub-Tests (`warm_migration.rs`) + Live-Marker-Nachweis | Warm gegen echtes vCenter und ESXi 6.5/6.7/7.0/9.0 `unverified`; PVE-Import bleibt im Cutover-Fenster (`B-007`) |
+| M6 (Phase 3) | Enterprise-Cluster real im isolierten Lab verifiziert | N+1-Placement, HA/DRS -> PVE-HA (PVE 9 Regeln live inkl. Node-Ausfall), Wellen-/Cutover-Planung, 3-Node-PVE-Cluster, NFS/ZFS(+pvesr)/Ceph RBD, vCenter-Lab-Mock, Windows Server 2022 (UEFI + Secure Boot); Offline-Planer-Schritte 6-8 | Echtes vCenter (`B-005`), PVE-7/8-Gruppen live (`B-006`) |
 
 ## Pakete
 

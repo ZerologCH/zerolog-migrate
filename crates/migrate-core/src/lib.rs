@@ -6,6 +6,7 @@
 //! und kompiliert vollstaendig nach `wasm32-unknown-unknown`.
 
 pub mod capabilities;
+pub mod cluster;
 pub mod diagnostics;
 pub mod error;
 pub mod generators;

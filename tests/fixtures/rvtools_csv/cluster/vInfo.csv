@@ -1,0 +1,6 @@
+VM,VM ID,VM UUID,VI SDK UUID,Powerstate,CPUs,Memory,Firmware,Cluster,Host,CBT,HA Restart Priority,HA Isolation Response,HA VM Monitoring
+dc-01,vm-201,42010000-0000-0000-0000-000000000201,vc-uuid-ch-02,poweredOn,2,4096,efi,CL-PROD,esxi-01.example.local,True,High,PowerOff,vmMonitoringOnly
+dc-02,vm-202,42010000-0000-0000-0000-000000000202,vc-uuid-ch-02,poweredOn,2,4096,efi,CL-PROD,esxi-02.example.local,True,High,PowerOff,vmMonitoringOnly
+app-01,vm-203,42010000-0000-0000-0000-000000000203,vc-uuid-ch-02,poweredOn,4,8192,efi,CL-PROD,esxi-01.example.local,False,Medium,Shutdown,
+app-02,vm-204,42010000-0000-0000-0000-000000000204,vc-uuid-ch-02,poweredOn,4,8192,efi,CL-PROD,esxi-02.example.local,,Disabled,,
+lic-01,vm-205,42010000-0000-0000-0000-000000000205,vc-uuid-ch-02,poweredOn,2,4096,bios,CL-PROD,esxi-03.example.local,,,,

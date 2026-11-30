@@ -4,6 +4,10 @@
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
+use migrate_core::cluster::cutover::plan_cutover;
+use migrate_core::cluster::ha::translate_ha;
+use migrate_core::cluster::placement::{apply_placement, solve_placement};
+use migrate_core::cluster::PlacementResult;
 use migrate_core::generators::generate_configs;
 use migrate_core::mapping::auto_map_plan;
 use migrate_core::models::{Diagnostic, MigrationPlan};
@@ -13,7 +17,7 @@ use migrate_core::parsers::{
 };
 use migrate_core::plan::{
     compute_plan_digest, export_plan_json as core_export_plan_json, parse_plan_json,
-    sample_inventory_plan,
+    sample_cluster_plan, sample_inventory_plan,
 };
 use migrate_core::validator::validate_plan;
 use migrate_core::CORE_VERSION;
@@ -31,6 +35,12 @@ struct CsvBundleFileInput {
 struct AutoMapResponse {
     plan: MigrationPlan,
     diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Debug, Serialize)]
+struct ApplyPlacementResponse {
+    plan: MigrationPlan,
+    result: PlacementResult,
 }
 
 fn to_js_err(msg: String) -> JsValue {
@@ -101,6 +111,37 @@ pub mod bridge {
         serde_json::to_string_pretty(&plan).unwrap_or_else(|_| "{}".to_string())
     }
 
+    pub fn sample_cluster_plan_json_impl() -> String {
+        let plan = sample_cluster_plan();
+        serde_json::to_string_pretty(&plan).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// `PlacementResult` als JSON (Plan bleibt unveraendert).
+    pub fn solve_placement_json_impl(plan_json: &str) -> Result<String, String> {
+        let plan = parse_plan_json(plan_json).map_err(|e| e.to_string())?;
+        serde_json::to_string(&solve_placement(&plan)).map_err(|e| e.to_string())
+    }
+
+    /// `{"plan": <Plan mit gesetzten target_node>, "result": <PlacementResult>}`.
+    pub fn apply_placement_json_impl(plan_json: &str) -> Result<String, String> {
+        let mut plan = parse_plan_json(plan_json).map_err(|e| e.to_string())?;
+        let result = solve_placement(&plan);
+        apply_placement(&mut plan, &result);
+        serde_json::to_string(&ApplyPlacementResponse { plan, result }).map_err(|e| e.to_string())
+    }
+
+    /// `HaTranslation` als JSON fuer die angegebene PVE-Hauptversion (z. B. 8 oder 9).
+    pub fn translate_ha_json_impl(plan_json: &str, pve_major: u32) -> Result<String, String> {
+        let plan = parse_plan_json(plan_json).map_err(|e| e.to_string())?;
+        serde_json::to_string(&translate_ha(&plan, pve_major)).map_err(|e| e.to_string())
+    }
+
+    /// `CutoverPlan` als JSON.
+    pub fn plan_cutover_json_impl(plan_json: &str) -> Result<String, String> {
+        let plan = parse_plan_json(plan_json).map_err(|e| e.to_string())?;
+        serde_json::to_string(&plan_cutover(&plan)).map_err(|e| e.to_string())
+    }
+
     pub fn import_plan_json_impl(raw: &str) -> Result<String, String> {
         let plan = parse_plan_json(raw).map_err(|e| e.to_string())?;
         serde_json::to_string(&plan).map_err(|e| e.to_string())
@@ -158,6 +199,31 @@ pub fn generate_configs_json(
 #[wasm_bindgen]
 pub fn sample_plan_json() -> String {
     bridge::sample_plan_json_impl()
+}
+
+#[wasm_bindgen]
+pub fn sample_cluster_plan_json() -> String {
+    bridge::sample_cluster_plan_json_impl()
+}
+
+#[wasm_bindgen]
+pub fn solve_placement_json(plan_json: &str) -> Result<String, JsValue> {
+    bridge::solve_placement_json_impl(plan_json).map_err(to_js_err)
+}
+
+#[wasm_bindgen]
+pub fn apply_placement_json(plan_json: &str) -> Result<String, JsValue> {
+    bridge::apply_placement_json_impl(plan_json).map_err(to_js_err)
+}
+
+#[wasm_bindgen]
+pub fn translate_ha_json(plan_json: &str, pve_major: u32) -> Result<String, JsValue> {
+    bridge::translate_ha_json_impl(plan_json, pve_major).map_err(to_js_err)
+}
+
+#[wasm_bindgen]
+pub fn plan_cutover_json(plan_json: &str) -> Result<String, JsValue> {
+    bridge::plan_cutover_json_impl(plan_json).map_err(to_js_err)
 }
 
 #[wasm_bindgen]
@@ -240,5 +306,50 @@ ethernet0.networkName = "VLAN100"
         .to_string();
         let csv_json = parse_rvtools_csv_bundle_json_impl(&bundle).expect("csv bundle parse");
         assert!(csv_json.contains("vc-1:vm-1"));
+    }
+
+    #[test]
+    fn wasm_bridge_cluster_placement_ha_and_cutover() {
+        let sample = sample_cluster_plan_json_impl();
+        assert!(validate_plan_json_impl(&sample).is_ok());
+
+        let placement: serde_json::Value =
+            serde_json::from_str(&solve_placement_json_impl(&sample).expect("placement")).unwrap();
+        assert_eq!(placement["assignments"].as_array().unwrap().len(), 8);
+        assert!(placement["unplaced"].as_array().unwrap().is_empty());
+        assert_eq!(placement["n_plus_one"]["satisfied"], true);
+
+        let applied: serde_json::Value =
+            serde_json::from_str(&apply_placement_json_impl(&sample).expect("apply")).unwrap();
+        assert!(applied["plan"]["vms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["target_config"]["target_node"].is_string()));
+        assert_eq!(applied["result"]["assignments"], placement["assignments"]);
+        // Das angewendete Plan-JSON ist wieder importierbar.
+        import_plan_json_impl(&applied["plan"].to_string()).expect("reimport");
+
+        let ha9: serde_json::Value =
+            serde_json::from_str(&translate_ha_json_impl(&sample, 9).expect("ha9")).unwrap();
+        assert_eq!(ha9["mode"], "native_rules");
+        assert_eq!(ha9["rules"].as_array().unwrap().len(), 3);
+        let ha8: serde_json::Value =
+            serde_json::from_str(&translate_ha_json_impl(&sample, 8).expect("ha8")).unwrap();
+        assert_eq!(ha8["mode"], "groups");
+        assert!(ha8["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "MIG-HA-NEG-AFFINITY-DEGRADED"));
+
+        let cutover: serde_json::Value =
+            serde_json::from_str(&plan_cutover_json_impl(&sample).expect("cutover")).unwrap();
+        assert_eq!(cutover["waves"].as_array().unwrap().len(), 2);
+        assert!(cutover["total_schedule_seconds"].as_u64().unwrap() > 0);
+
+        let generated = generate_configs_json_impl(&sample, None).expect("generate");
+        assert!(generated.contains("ha_script"));
+        assert!(solve_placement_json_impl("{kaputt").is_err());
     }
 }

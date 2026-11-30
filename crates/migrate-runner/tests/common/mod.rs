@@ -122,7 +122,10 @@ pub fn make_vm(
             health_checks: Vec::new(),
             disk_overrides: Vec::new(),
             nic_overrides: Vec::new(),
+            virtio_activation: None,
         },
+        ha: None,
+        change_tracking_enabled: None,
     }
 }
 
@@ -250,6 +253,10 @@ pub fn make_plan(
         migration_groups: Vec::new(),
         vms,
         diagnostics: Vec::new(),
+        cluster_placement: None,
+        placement_rules: Vec::new(),
+        ha_policy: None,
+        cutover_planning: None,
     };
     plan.plan_digest = Some(compute_plan_digest(&plan));
     plan

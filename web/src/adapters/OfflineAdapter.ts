@@ -1,4 +1,9 @@
 import type {
+  CutoverPlan,
+  HaTranslation,
+  PlacementResult,
+} from '../types/cluster';
+import type {
   AutoMapResponse,
   Diagnostic,
   GeneratedConfigs,
@@ -87,6 +92,40 @@ export class OfflineAdapter {
     const enriched: MigrationPlan = { ...plan, plan_digest: validation.plan_digest };
     this.persistIfAllowed(enriched);
     return { plan: enriched, validation };
+  }
+
+  async loadSampleClusterPlan(): Promise<{ plan: MigrationPlan; validation: ValidationResult }> {
+    const plan = await this.core.sampleClusterPlan();
+    const validation = await this.core.validatePlan(plan);
+    const enriched: MigrationPlan = { ...plan, plan_digest: validation.plan_digest };
+    this.persistIfAllowed(enriched);
+    return { plan: enriched, validation };
+  }
+
+  /** Reine Pruefung ohne Aenderung am Plan. */
+  solvePlacement(plan: MigrationPlan): Promise<PlacementResult> {
+    return this.core.solvePlacement(plan);
+  }
+
+  /** Setzt target_node je VM im Plan und validiert den neuen Plan erneut. */
+  async applyPlacement(plan: MigrationPlan): Promise<{
+    plan: MigrationPlan;
+    result: PlacementResult;
+    validation: ValidationResult;
+  }> {
+    const res = await this.core.applyPlacement(plan);
+    const validation = await this.core.validatePlan(res.plan);
+    const enriched: MigrationPlan = { ...res.plan, plan_digest: validation.plan_digest };
+    this.persistIfAllowed(enriched);
+    return { plan: enriched, result: res.result, validation };
+  }
+
+  translateHa(plan: MigrationPlan, pveMajor: number): Promise<HaTranslation> {
+    return this.core.translateHa(plan, pveMajor);
+  }
+
+  planCutover(plan: MigrationPlan): Promise<CutoverPlan> {
+    return this.core.planCutover(plan);
   }
 
   async importFiles(files: File[]): Promise<{

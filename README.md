@@ -7,18 +7,19 @@ ZeroLog Migrate ist ein eigenstaendiges Werkzeug fuer die Planung und Durchfuehr
 
 ZeroLog Migrate hat keine Laufzeitabhaengigkeit auf ZeroLog-Server, keine Cloud-Anbindung, keinen Login-Zwang und keine kostenpflichtigen Feature-Gates.
 
-## Projektstatus (Meilensteine M0 bis M5)
+## Projektstatus (Meilensteine M0 bis M6)
 
-Die folgende Uebersicht dokumentiert den aktuellen Stand ohne unbewiesene Produktionszusagen. Reale isolierte Lab-Abnahmen wurden ueber die Multi-Version-Matrix **VMware ESXi 6.7 U3, 7.0 U3 & 8.0 U3 -> Proxmox VE 7.4, 8.4 & 9.3.1** (BIOS & UEFI, 1- & 2-Disk, `lvmthin`/`raw` & `dir`/`qcow2`, Ticket/CSRF & Least-Privilege API-Token inkl. `SDN.Use`, Backup/Dual-Restore, Phased-Rollback, Live-Runner-API und echter Guest-OS-Boot) sowie fuer den Multi-Stage-Docker-Build bestanden. Weitere Kombinationen (vCenter, ESXi 6.0/6.5/9.0, PVE 6.x, ZFS/Ceph/NFS, Windows/`virt-v2v`) bleiben explizit `unverified` (siehe [SUPPORT-MATRIX.md](docs/compatibility/SUPPORT-MATRIX.md) und [BLOCKERS.md](docs/development/BLOCKERS.md)).
+Die folgende Uebersicht dokumentiert den aktuellen Stand ohne unbewiesene Produktionszusagen. Reale isolierte Lab-Abnahmen wurden ueber die Multi-Version-Matrix **VMware ESXi 6.7 U3, 7.0 U3 & 8.0 U3 -> Proxmox VE 7.4, 8.4 & 9.3.1** (BIOS & UEFI, 1- & 2-Disk, `lvmthin`/`raw` & `dir`/`qcow2`, Ticket/CSRF & Least-Privilege API-Token inkl. `SDN.Use`, Backup/Dual-Restore, Phased-Rollback, Live-Runner-API und echter Guest-OS-Boot) sowie fuer den Multi-Stage-Docker-Build bestanden. Phase 3 hat zusaetzlich einen echten 3-Node-PVE-9.3-Cluster mit NFS, ZFS (+ Replikation) und Ceph RBD, PVE-HA mit echtem Node-Ausfall, N+1-Platzierung, Warm-Migration (CBT ohne VDDK) und Windows Server 2022 (UEFI + Secure Boot) im isolierten Lab verifiziert. Echtes vCenter (nur Lab-Mock), ESXi 6.0/6.5/9.0, PVE 6.x und PVE-7/8-HA-Gruppen bleiben explizit `unverified` (siehe [SUPPORT-MATRIX.md](docs/compatibility/SUPPORT-MATRIX.md) und [BLOCKERS.md](docs/development/BLOCKERS.md)).
 
 | Meilenstein | Umfang | Status | Verifikationsstand |
 |---|---|---|---|
 | M0 | Architektur, ADRs, Plan-Schema v1, Threat Model, Live-Spikes | Abgeschlossen | Architektur + reale Multi-Version-Lab-Spikes (ESXi 6.7/7.0/8.0 -> PVE 7.4/8.4/9.3.1) verifiziert |
 | M1 | `migrate-core`, `migrate-wasm`, Offline-Planer, Zero-Upload-Playwright | Abgeschlossen | Unit-, Contract-, Property- und Privacy-E2E-Tests gruen (0 Requests beim Laden, inkl. GitHub-/MIT-Links) |
-| M2 | Lokaler Runner, VMware-SOAP/NFC (6.0–9.0), `qemu-img`, PVE-Import (6.x–9.x) | Verifiziert (isoliertes Lab) | 47/47 Rust-Tests + reale Live-Migrationen ESXi 6.7/7.0/8.0 -> PVE 7.4/8.4/9.3.1 bestanden; vCenter/PVE-6.x/ZFS/Ceph separat `unverified` |
-| M3 | Backup/Restore, Skip-Gate, Crash-Reconciliation, Phased Rollback, Multi-VM-DAG | Verifiziert (isoliertes Lab, Linux) | Fault-Injection/Fake-E2E + reale Lab-Laeufe (Backup-Verify, Dual-Restore, Phased-Rollback, Lock, Powered-on Fail-Safe); Windows/`virt-v2v` `unverified` |
+| M2 | Lokaler Runner, VMware-SOAP/NFC (6.0–9.0), `qemu-img`, PVE-Import (6.x–9.x) | Verifiziert (isoliertes Lab) | 47/47 Rust-Tests + reale Live-Migrationen ESXi 6.7/7.0/8.0 -> PVE 7.4/8.4/9.3.1 bestanden; NFS/ZFS/Ceph-RBD im Phase-3-Cluster verifiziert; echtes vCenter/PVE-6.x separat `unverified` |
+| M3 | Backup/Restore, Skip-Gate, Crash-Reconciliation, Phased Rollback, Multi-VM-DAG | Verifiziert (isoliertes Lab, Linux) | Fault-Injection/Fake-E2E + reale Lab-Laeufe (Backup-Verify, Dual-Restore, Phased-Rollback, Lock, Powered-on Fail-Safe); ; Windows Server 2022 Pfad 1 in Phase 3 verifiziert, `virt-v2v` `unverified` |
 | M4 | MIT-Lizenz, Docker-Packaging, Runbooks, Security-Hardening, Release-Checkliste | Verifiziert | Security-/CLI-Tests gruen, PVE 8.1+ `SDN.Use`-Preflight, realer Multi-Stage-`docker build` + Non-Root-Smoke-Test bestanden (`B-003` geloest) |
-| M5 | Optionales VDDK/CBT (Warm-Migration) und Packer-Appliance | Nicht begonnen | Ausserhalb Cold-MVP; erfordert separate Freigabe (VDDK wird niemals gebuendelt) |
+| M5 | Warm-Migration (CBT + Snapshots, ohne VDDK) | Verifiziert (isoliertes Lab, ESXi 8.0.3 -> PVE 9.3) | Pre-Copy + Online-Deltas + Final-Delta, Klonpfad fuer Standalone-ESXi, automatischer Cold-Fallback; Marker-Nachweis auf dem Ziel. VDDK wird nie gebuendelt; Packer-Appliance weiter offen |
+| M6 | Enterprise-Cluster: N+1-Placement, HA/DRS -> PVE-HA, Wellen/Cutover, Mehrknoten, Shared Storage | Verifiziert (isoliertes Lab) | Siehe [ENTERPRISE-CLUSTER.md](docs/operations/ENTERPRISE-CLUSTER.md); echtes vCenter und PVE-7/8-Gruppen `unverified` |
 
 **Wichtiger Hinweis:** Nur explizit als `verified (lab)` markierte Kombinationen in [SUPPORT-MATRIX.md](docs/compatibility/SUPPORT-MATRIX.md) wurden live gegen echte Hypervisoren geprueft; alle uebrigen Eintraege sind als `unverified` gekennzeichnet und erfordern vor dem Produktiveinsatz eigene Lab-Tests.
 
@@ -135,6 +136,8 @@ Hinweise zu Drittkomponenten, SBOM-Erzeugung, VirtIO/VDDK-Grenzen und dem Schwac
 - [Backup- und Restore-Runbook](docs/operations/BACKUP-RESTORE-RUNBOOK.md)
 - [Crash-Recovery- und Rollback-Runbook](docs/operations/RECOVERY-ROLLBACK-RUNBOOK.md)
 - [Release-Checkliste](docs/operations/RELEASE-CHECKLIST.md)
+- [Enterprise-Cluster: Placement, HA/DRS, Wellen, Warm-Migration](docs/operations/ENTERPRISE-CLUSTER.md)
+- [vCenter-Lab-Mock](tests/lab/vcenter-mock/README.md)
 - [Teststrategie und Performance-Baseline-Vorlage](docs/testing/TEST-STRATEGY.md)
 - [Appliance-Abgrenzung (M5)](appliance/README.md)
 

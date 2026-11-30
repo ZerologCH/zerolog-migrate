@@ -1,10 +1,14 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use bytes::Bytes;
 use futures_util::stream;
+use migrate_core::cluster::{
+    HaAffinity, HaPolicy, HaRuleType, HaTranslation, HaTranslationMode, PlacementNode,
+    PlacementRule, PveHaState,
+};
 use migrate_core::models::{
     LicenseStatus, PowerState, SourceDisk, SourceProviderType, TargetNetwork, TargetNode,
     TargetStorage, VmPlan,
@@ -13,12 +17,23 @@ use migrate_core::models::{
 use crate::error::{
     RunnerError, MIG_SRC_HARD_POWEROFF_UNAPPROVED, MIG_SRC_LEASE_EXPIRED,
     MIG_SRC_LICENSE_EXPORT_DENIED, MIG_TGT_TASK_FAILED, MIG_TGT_VMID_FOREIGN,
+    MIG_WIN_VIRTIO_ACTIVATION_DUMMY_MISMATCH, MIG_WIN_VIRTIO_ACTIVATION_RECONFIG_FAILED,
+};
+use crate::providers::proxmox::{
+    plan_ha_changes, summarize_ha_actions, MIG_HA_CONFLICT, MIG_HA_VERSION_MISMATCH,
+    MIG_TGT_NO_QUORUM,
 };
 use crate::providers::traits::{
-    AttachDiskSpec, CreateVmSpec, DiskByteStream, ExportDiskDescriptor, ExportLease,
-    ImportDiskSpec, ImportedDiskResult, SourceCapabilities, SourceControl, SourceExport,
-    SourceInventory, TargetCapabilities, TargetInventory, TargetNicSpec, TargetPermissions,
-    TargetProvisioning, TargetTaskInfo, TargetTaskStatus, VmConfigPatch, VmidCheckResult,
+    pve_volume_id, AttachDiskSpec, CreateVmSpec, DiskByteStream, DummyDiskRemoval,
+    ExportDiskDescriptor, ExportLease, ImportDiskSpec, ImportedDiskResult, SourceCapabilities,
+    SourceControl, SourceExport, SourceInventory, TargetCapabilities, TargetInventory,
+    TargetNicSpec, TargetPermissions, TargetProvisioning, TargetTaskInfo, TargetTaskStatus,
+    TargetVmRunState, VmConfigPatch, VmidCheckResult,
+};
+use crate::providers::traits::{
+    HaApplyOutcome, HaApplyReport, HaObjectKind, HaPermissionPreflight, HaSnapshot, HaVerifyReport,
+    ObservedHaGroup, ObservedHaResource, ObservedHaRule, ObservedHaServiceStatus,
+    SourceClusterInventory, TargetClusterHa, TargetClusterStatus, TargetPlacementInventory,
 };
 use crate::security::StoragePathGuard;
 
@@ -138,7 +153,10 @@ struct FakeSourceState {
 #[derive(Clone)]
 pub struct FakeSourceProvider {
     state: Arc<Mutex<FakeSourceState>>,
+    cluster_ha: Arc<Mutex<FakeClusterHaInventory>>,
 }
+
+type FakeClusterHaInventory = (Option<HaPolicy>, Vec<PlacementRule>);
 
 impl FakeSourceProvider {
     pub fn new(vms: Vec<VmPlan>) -> Self {
@@ -165,7 +183,13 @@ impl FakeSourceProvider {
                 faults: FaultPlan::new(),
                 calls: Vec::new(),
             })),
+            cluster_ha: Arc::new(Mutex::new((None, Vec::new()))),
         }
+    }
+
+    /// Setzt das simulierte vCenter-HA/DRS-Inventar (Standard: Standalone-ESXi, keine Regeln).
+    pub fn set_cluster_ha_inventory(&self, policy: Option<HaPolicy>, rules: Vec<PlacementRule>) {
+        *self.cluster_ha.lock().unwrap() = (policy, rules);
     }
 
     pub fn set_disk_payload(&self, vm_id: &str, device_key: &str, data: Vec<u8>) {
@@ -579,7 +603,12 @@ pub struct FakeTargetVm {
     pub owner_hint: Option<String>,
     pub running: bool,
     pub nics: Vec<TargetNicSpec>,
+    /// Slot (`scsi0`, `sata0`, `unused0`, ...) -> Volume-ID.
     pub attached_disks: HashMap<String, String>,
+    pub agent_enabled: bool,
+    pub boot_order: Option<String>,
+    /// Volumes, die per `delete=unusedN` freigegeben wurden.
+    pub deleted_volumes: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -594,12 +623,27 @@ struct FakeTargetState {
     storage_guard: StoragePathGuard,
     faults: FaultPlan,
     calls: Vec<String>,
+    /// Guest Agent antwortet ab dem n-ten Ping (None = nie).
+    agent_ready_after_pings: Option<u32>,
+    agent_pings: u32,
+    /// ACPI-Shutdown wird vom Gast ignoriert (Shutdown-Timeout-Tests).
+    ignore_acpi_shutdown: bool,
 }
 
 /// Konfigurierbarer Fake-Proxmox-Provider mit Ownership-Tracking, StorageGuard und Fehlerinjektion.
 #[derive(Clone)]
 pub struct FakeTargetProvider {
     state: Arc<Mutex<FakeTargetState>>,
+    ha: Arc<Mutex<FakeHaState>>,
+}
+
+/// Simulierter Proxmox-HA-Zustand (Cluster-Status, HA-Objekte, Rechte).
+#[derive(Debug, Clone)]
+struct FakeHaState {
+    cluster: TargetClusterStatus,
+    snapshot: HaSnapshot,
+    pve_major: u32,
+    ha_write_allowed: bool,
 }
 
 impl FakeTargetProvider {
@@ -623,6 +667,9 @@ impl FakeTargetProvider {
                         running: true,
                         nics: Vec::new(),
                         attached_disks: HashMap::new(),
+                        agent_enabled: false,
+                        boot_order: None,
+                        deleted_volumes: Vec::new(),
                     },
                 );
             }
@@ -645,6 +692,25 @@ impl FakeTargetProvider {
                 storage_guard,
                 faults: FaultPlan::new(),
                 calls: Vec::new(),
+                agent_ready_after_pings: Some(1),
+                agent_pings: 0,
+                ignore_acpi_shutdown: false,
+            })),
+            ha: Arc::new(Mutex::new(FakeHaState {
+                cluster: TargetClusterStatus {
+                    cluster_name: Some("pve-lab-cluster".to_string()),
+                    quorate: true,
+                    nodes: Vec::new(),
+                    node_count: 0,
+                    expected_votes: None,
+                },
+                snapshot: HaSnapshot {
+                    pve_major: Some(8),
+                    groups_supported: true,
+                    ..HaSnapshot::default()
+                },
+                pve_major: 8,
+                ha_write_allowed: true,
             })),
         }
     }
@@ -655,6 +721,34 @@ impl FakeTargetProvider {
             .unwrap()
             .faults
             .inject(key, action, one_shot);
+    }
+
+    /// Setzt Quorum/Node-Anzahl des simulierten Clusters (auch fuer `capabilities().quorum_ok`).
+    pub fn set_cluster_quorum(&self, quorate: bool, node_count: u32) {
+        let mut ha = self.ha.lock().unwrap();
+        ha.cluster.quorate = quorate;
+        ha.cluster.node_count = node_count;
+        let blocked = ha.cluster.quorum_blocker().is_some();
+        drop(ha);
+        self.state.lock().unwrap().quorum_ok = !blocked;
+    }
+
+    /// Simulierte PVE-Hauptversion fuer HA (>= 9: Rules, sonst Gruppen).
+    pub fn set_pve_major(&self, major: u32) {
+        let mut ha = self.ha.lock().unwrap();
+        ha.pve_major = major;
+        ha.snapshot.pve_major = Some(major);
+        ha.snapshot.groups_supported = major < 9;
+        ha.snapshot.rules_supported = major >= 9;
+    }
+
+    pub fn set_ha_write_allowed(&self, allowed: bool) {
+        self.ha.lock().unwrap().ha_write_allowed = allowed;
+    }
+
+    /// Legt ein fremdes HA-Ressourcen-Objekt an (fuer Konflikt-Tests).
+    pub fn add_foreign_ha_resource(&self, resource: ObservedHaResource) {
+        self.ha.lock().unwrap().snapshot.resources.push(resource);
     }
 
     pub fn add_foreign_vm(&self, node: &str, vmid: u32, hint: &str) {
@@ -669,8 +763,22 @@ impl FakeTargetProvider {
                 running: true,
                 nics: Vec::new(),
                 attached_disks: HashMap::new(),
+                agent_enabled: false,
+                boot_order: None,
+                deleted_volumes: Vec::new(),
             },
         );
+    }
+
+    /// Guest Agent antwortet ab dem n-ten Ping (`None` = Gast ohne qemu-ga).
+    pub fn set_agent_ready_after_pings(&self, pings: Option<u32>) {
+        let mut st = self.state.lock().unwrap();
+        st.agent_ready_after_pings = pings;
+        st.agent_pings = 0;
+    }
+
+    pub fn set_ignore_acpi_shutdown(&self, ignore: bool) {
+        self.state.lock().unwrap().ignore_acpi_shutdown = ignore;
     }
 
     pub fn get_vm(&self, vmid: u32) -> Option<FakeTargetVm> {
@@ -684,11 +792,15 @@ impl FakeTargetProvider {
     pub fn has_mutating_calls(&self) -> bool {
         self.state.lock().unwrap().calls.iter().any(|c| {
             c.starts_with("create_stopped_vm:")
+                || c.starts_with("apply_ha")
                 || c.starts_with("import_disk:")
                 || c.starts_with("attach_disk:")
                 || c.starts_with("apply_config:")
                 || c.starts_with("boot:")
                 || c.starts_with("stop:")
+                || c.starts_with("shutdown:")
+                || c.starts_with("move_disk_slot:")
+                || c.starts_with("remove_activation_dummy_disk:")
         })
     }
 
@@ -836,6 +948,18 @@ impl TargetProvisioning for FakeTargetProvider {
                     ));
                 }
             }
+            let mut attached_disks = HashMap::new();
+            if let Some(dummy) = spec.activation_dummy_disk.as_ref() {
+                st.storage_guard
+                    .check_write_target(Some(&dummy.storage_id), None, None)?;
+                attached_disks.insert(
+                    format!("scsi{}", dummy.slot),
+                    format!(
+                        "{}:vm-{}-disk-activation-dummy",
+                        dummy.storage_id, spec.vmid
+                    ),
+                );
+            }
             st.vms.insert(
                 spec.vmid,
                 FakeTargetVm {
@@ -846,7 +970,10 @@ impl TargetProvisioning for FakeTargetProvider {
                     owner_hint: Some(format!("zerolog-migrate-job={}", spec.job_id)),
                     running: false,
                     nics: spec.nics.clone(),
-                    attached_disks: HashMap::new(),
+                    attached_disks,
+                    agent_enabled: spec.guest_agent,
+                    boot_order: None,
+                    deleted_volumes: Vec::new(),
                 },
             );
             st.tasks.insert(upid.clone(), TargetTaskStatus::Succeeded);
@@ -914,10 +1041,12 @@ impl TargetProvisioning for FakeTargetProvider {
         );
         let mut st = self.state.lock().unwrap();
         if let Some(vm) = st.vms.get_mut(&spec.vmid) {
-            vm.attached_disks.insert(
-                format!("{}{}", spec.bus.as_str(), spec.slot),
-                spec.volume_id.clone(),
-            );
+            let dev = format!("{}{}", spec.bus.as_str(), spec.slot);
+            vm.attached_disks
+                .insert(dev.clone(), spec.volume_id.clone());
+            if spec.bootable {
+                vm.boot_order = Some(format!("order={dev}"));
+            }
         }
         st.tasks.insert(upid.clone(), TargetTaskStatus::Succeeded);
         Ok(upid)
@@ -947,6 +1076,9 @@ impl TargetProvisioning for FakeTargetProvider {
             if let Some(vm) = st.vms.get_mut(&vmid) {
                 if !patch.nics.is_empty() {
                     vm.nics = patch.nics.clone();
+                }
+                if let Some(boot) = &patch.boot_order {
+                    vm.boot_order = Some(format!("order={boot}"));
                 }
             }
             st.tasks.insert(upid.clone(), TargetTaskStatus::Succeeded);
@@ -1015,5 +1147,465 @@ impl TargetProvisioning for FakeTargetProvider {
             .get(upid)
             .cloned()
             .unwrap_or(TargetTaskStatus::Succeeded))
+    }
+
+    async fn vm_config(
+        &self,
+        _node: &str,
+        vmid: u32,
+    ) -> Result<BTreeMap<String, String>, RunnerError> {
+        self.record_call(format!("vm_config:{vmid}"));
+        let st = self.state.lock().unwrap();
+        let vm = st
+            .vms
+            .get(&vmid)
+            .ok_or_else(|| RunnerError::Provider(format!("VM {vmid} existiert nicht.")))?;
+        let mut cfg: BTreeMap<String, String> = vm
+            .attached_disks
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for nic in &vm.nics {
+            cfg.insert(
+                format!("net{}", nic.index),
+                format!(
+                    "{},bridge={},link_down={}",
+                    nic.model.as_str(),
+                    nic.bridge,
+                    u8::from(nic.link_down)
+                ),
+            );
+        }
+        if vm.agent_enabled {
+            cfg.insert("agent".into(), "1".into());
+        }
+        if let Some(boot) = &vm.boot_order {
+            cfg.insert("boot".into(), boot.clone());
+        }
+        cfg.insert("name".into(), vm.name.clone());
+        Ok(cfg)
+    }
+
+    async fn vm_run_state(&self, _node: &str, vmid: u32) -> Result<TargetVmRunState, RunnerError> {
+        self.record_call(format!("vm_run_state:{vmid}"));
+        let st = self.state.lock().unwrap();
+        Ok(match st.vms.get(&vmid) {
+            Some(vm) if vm.running => TargetVmRunState::Running,
+            Some(_) => TargetVmRunState::Stopped,
+            None => TargetVmRunState::Other("missing".into()),
+        })
+    }
+
+    async fn agent_ping(&self, _node: &str, vmid: u32) -> Result<bool, RunnerError> {
+        self.record_call(format!("agent_ping:{vmid}"));
+        let mut st = self.state.lock().unwrap();
+        let running = st
+            .vms
+            .get(&vmid)
+            .is_some_and(|v| v.running && v.agent_enabled);
+        if !running {
+            return Ok(false);
+        }
+        st.agent_pings += 1;
+        Ok(st
+            .agent_ready_after_pings
+            .is_some_and(|n| st.agent_pings >= n))
+    }
+
+    async fn shutdown(
+        &self,
+        node: &str,
+        vmid: u32,
+        timeout_seconds: u64,
+    ) -> Result<String, RunnerError> {
+        self.record_call(format!("shutdown:{node}:{vmid}:{timeout_seconds}"));
+        if let Some(f) = self.state.lock().unwrap().faults.take_for("shutdown", None) {
+            return Err(fault_to_error("shutdown", &f));
+        }
+        let upid = format!("UPID:{node}:00001006:00000007:00000007:qmshutdown:{vmid}:root@pam:");
+        let mut st = self.state.lock().unwrap();
+        let ignore = st.ignore_acpi_shutdown;
+        if let Some(vm) = st.vms.get_mut(&vmid) {
+            if !ignore {
+                vm.running = false;
+            }
+        }
+        st.tasks.insert(upid.clone(), TargetTaskStatus::Succeeded);
+        Ok(upid)
+    }
+
+    async fn move_disk_slot(
+        &self,
+        _node: &str,
+        vmid: u32,
+        from_dev: &str,
+        to_dev: &str,
+        volume_id: &str,
+    ) -> Result<(), RunnerError> {
+        self.record_call(format!("move_disk_slot:{vmid}:{from_dev}->{to_dev}"));
+        if let Some(f) = self
+            .state
+            .lock()
+            .unwrap()
+            .faults
+            .take_for("move_disk_slot", None)
+        {
+            return Err(fault_to_error("move_disk_slot", &f));
+        }
+        let mut st = self.state.lock().unwrap();
+        let vm = st
+            .vms
+            .get_mut(&vmid)
+            .ok_or_else(|| RunnerError::Provider(format!("VM {vmid} existiert nicht.")))?;
+        if vm.running {
+            return Err(RunnerError::coded(
+                MIG_WIN_VIRTIO_ACTIVATION_RECONFIG_FAILED,
+                format!("VM {vmid} laeuft noch; Umhaengen nur im gestoppten Zustand."),
+                None,
+                StatusCode::CONFLICT,
+            ));
+        }
+        let at_to = vm
+            .attached_disks
+            .get(to_dev)
+            .map(|v| pve_volume_id(v).to_string());
+        if at_to.as_deref() == Some(volume_id) && !vm.attached_disks.contains_key(from_dev) {
+            return Ok(());
+        }
+        let at_from = vm
+            .attached_disks
+            .get(from_dev)
+            .map(|v| pve_volume_id(v).to_string());
+        if at_to.is_some() || at_from.as_deref() != Some(volume_id) {
+            return Err(RunnerError::coded(
+                MIG_WIN_VIRTIO_ACTIVATION_RECONFIG_FAILED,
+                format!("Umhaengen '{from_dev}' -> '{to_dev}' fuer '{volume_id}' nicht moeglich."),
+                None,
+                StatusCode::CONFLICT,
+            ));
+        }
+        vm.attached_disks.remove(from_dev);
+        vm.attached_disks
+            .insert(to_dev.to_string(), volume_id.to_string());
+        Ok(())
+    }
+
+    async fn remove_activation_dummy_disk(
+        &self,
+        _node: &str,
+        vmid: u32,
+        dev: &str,
+        volume_id: &str,
+    ) -> Result<DummyDiskRemoval, RunnerError> {
+        self.record_call(format!("remove_activation_dummy_disk:{vmid}:{dev}"));
+        if let Some(f) = self
+            .state
+            .lock()
+            .unwrap()
+            .faults
+            .take_for("remove_activation_dummy_disk", None)
+        {
+            return Err(fault_to_error("remove_activation_dummy_disk", &f));
+        }
+        let mut st = self.state.lock().unwrap();
+        let vm = st
+            .vms
+            .get_mut(&vmid)
+            .ok_or_else(|| RunnerError::Provider(format!("VM {vmid} existiert nicht.")))?;
+        match vm
+            .attached_disks
+            .get(dev)
+            .map(|v| pve_volume_id(v).to_string())
+        {
+            Some(v) if v == volume_id => {
+                vm.attached_disks.remove(dev);
+            }
+            Some(other) => {
+                return Err(RunnerError::coded(
+                    MIG_WIN_VIRTIO_ACTIVATION_DUMMY_MISMATCH,
+                    format!("Slot '{dev}' haelt '{other}' statt '{volume_id}'."),
+                    None,
+                    StatusCode::CONFLICT,
+                ));
+            }
+            None => {
+                let still_used = vm
+                    .attached_disks
+                    .values()
+                    .any(|v| pve_volume_id(v) == volume_id);
+                if still_used {
+                    return Err(RunnerError::coded(
+                        MIG_WIN_VIRTIO_ACTIVATION_DUMMY_MISMATCH,
+                        format!("Dummy-Volume '{volume_id}' haengt an einem anderen Slot."),
+                        None,
+                        StatusCode::CONFLICT,
+                    ));
+                }
+                return Ok(DummyDiskRemoval::AlreadyAbsent);
+            }
+        }
+        vm.deleted_volumes.push(volume_id.to_string());
+        Ok(DummyDiskRemoval::Removed)
+    }
+}
+
+// ============================================================================
+// Phase 3: Fake-Cluster/HA (deterministisch, ohne Netzwerk)
+// ============================================================================
+
+#[async_trait]
+impl SourceClusterInventory for FakeSourceProvider {
+    async fn cluster_ha_inventory(
+        &self,
+    ) -> Result<(Option<HaPolicy>, Vec<PlacementRule>), RunnerError> {
+        self.record_call("cluster_ha_inventory".to_string());
+        Ok(self.cluster_ha.lock().unwrap().clone())
+    }
+}
+
+fn fake_state_str(state: PveHaState) -> &'static str {
+    match state {
+        PveHaState::Started => "started",
+        PveHaState::Stopped => "stopped",
+        PveHaState::Ignored => "ignored",
+    }
+}
+
+impl FakeTargetProvider {
+    fn fake_check_mode(&self, translation: &HaTranslation) -> Result<bool, RunnerError> {
+        let major = self.ha.lock().unwrap().pve_major;
+        let want_rules = translation.mode == HaTranslationMode::NativeRules;
+        if (major >= 9) != want_rules {
+            return Err(RunnerError::coded(
+                MIG_HA_VERSION_MISMATCH,
+                format!("HA-Uebersetzung passt nicht zu Fake-PVE {major}."),
+                None,
+                StatusCode::CONFLICT,
+            ));
+        }
+        Ok(want_rules)
+    }
+}
+
+#[async_trait]
+impl TargetClusterHa for FakeTargetProvider {
+    async fn cluster_status(&self) -> Result<TargetClusterStatus, RunnerError> {
+        self.record_call("cluster_status".to_string());
+        let mut st = self.ha.lock().unwrap().cluster.clone();
+        if st.nodes.is_empty() {
+            st.nodes = self
+                .state
+                .lock()
+                .unwrap()
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(i, n)| crate::providers::traits::TargetClusterNode {
+                    name: n.name.clone(),
+                    nodeid: Some(i as u32 + 1),
+                    online: n.online,
+                    ip: None,
+                    local: i == 0,
+                })
+                .collect();
+            st.node_count = st.node_count.max(st.nodes.len() as u32);
+        }
+        Ok(st)
+    }
+
+    async fn placement_nodes(
+        &self,
+        storage_ids: &[String],
+    ) -> Result<TargetPlacementInventory, RunnerError> {
+        self.record_call("placement_nodes".to_string());
+        let st = self.state.lock().unwrap();
+        let gib = 1024 * 1024 * 1024u64;
+        let mut shared_gb = 0;
+        let mut local_gb_per_node: HashMap<String, u64> = HashMap::new();
+        for s in st
+            .storages
+            .iter()
+            .filter(|s| storage_ids.contains(&s.storage_id))
+        {
+            let avail = s.available_bytes.unwrap_or(0) / gib;
+            if s.shared {
+                shared_gb += avail;
+            } else {
+                for n in &s.nodes {
+                    *local_gb_per_node.entry(n.clone()).or_insert(0) += avail;
+                }
+            }
+        }
+        let nodes = st
+            .nodes
+            .iter()
+            .map(|n| PlacementNode {
+                name: n.name.clone(),
+                ram_mb: n.memory_total_bytes.unwrap_or(0) / (1024 * 1024),
+                vcpu: n.cpu_cores.unwrap_or(0),
+                storage_gb: local_gb_per_node.get(&n.name).copied().unwrap_or(0),
+                online: n.online,
+                labels: Vec::new(),
+            })
+            .collect();
+        Ok(TargetPlacementInventory {
+            nodes,
+            storages: Vec::new(),
+            shared_storage_gb: shared_gb,
+            storage_ids: storage_ids.to_vec(),
+        })
+    }
+
+    async fn ha_snapshot(&self) -> Result<HaSnapshot, RunnerError> {
+        self.record_call("ha_snapshot".to_string());
+        Ok(self.ha.lock().unwrap().snapshot.clone())
+    }
+
+    async fn ha_write_preflight(&self) -> Result<HaPermissionPreflight, RunnerError> {
+        self.record_call("ha_write_preflight".to_string());
+        let ok = self.ha.lock().unwrap().ha_write_allowed;
+        Ok(HaPermissionPreflight {
+            check: "ha_write".to_string(),
+            ok,
+            missing_privileges: if ok {
+                Vec::new()
+            } else {
+                vec!["Sys.Console@/".to_string()]
+            },
+        })
+    }
+
+    async fn preview_ha(&self, translation: &HaTranslation) -> Result<HaApplyReport, RunnerError> {
+        self.record_call("preview_ha".to_string());
+        let rules_mode = self.fake_check_mode(translation)?;
+        let snap = self.ha.lock().unwrap().snapshot.clone();
+        Ok(summarize_ha_actions(
+            plan_ha_changes(&snap, translation, rules_mode),
+            true,
+        ))
+    }
+
+    async fn apply_ha(&self, translation: &HaTranslation) -> Result<HaApplyReport, RunnerError> {
+        self.record_call("apply_ha".to_string());
+        if let Some(msg) = self.ha.lock().unwrap().cluster.quorum_blocker() {
+            return Err(RunnerError::coded(
+                MIG_TGT_NO_QUORUM,
+                msg,
+                None,
+                StatusCode::CONFLICT,
+            ));
+        }
+        let rules_mode = self.fake_check_mode(translation)?;
+        let mut ha = self.ha.lock().unwrap();
+        let actions = plan_ha_changes(&ha.snapshot, translation, rules_mode);
+        if actions
+            .iter()
+            .any(|a| a.outcome == HaApplyOutcome::Conflict)
+        {
+            return Err(RunnerError::coded(
+                MIG_HA_CONFLICT,
+                "Fremde HA-Objekte kollidieren mit der Uebersetzung (Fake).",
+                None,
+                StatusCode::CONFLICT,
+            ));
+        }
+        for a in &actions {
+            if !matches!(a.outcome, HaApplyOutcome::Create | HaApplyOutcome::Update) {
+                continue;
+            }
+            match a.kind {
+                HaObjectKind::Resource => {
+                    if let Some(spec) = translation.resources.iter().find(|r| r.sid == a.id) {
+                        ha.snapshot.resources.retain(|r| r.sid != spec.sid);
+                        ha.snapshot.resources.push(ObservedHaResource {
+                            sid: spec.sid.clone(),
+                            state: fake_state_str(spec.state).to_string(),
+                            group: if rules_mode { None } else { spec.group.clone() },
+                            max_restart: Some(spec.max_restart),
+                            max_relocate: Some(spec.max_relocate),
+                            comment: Some(spec.comment.clone()),
+                        });
+                        ha.snapshot.services.retain(|s| s.sid != spec.sid);
+                        ha.snapshot.services.push(ObservedHaServiceStatus {
+                            sid: spec.sid.clone(),
+                            node: None,
+                            state: Some(fake_state_str(spec.state).to_string()),
+                            crm_state: None,
+                            request_state: None,
+                        });
+                    }
+                }
+                HaObjectKind::Group => {
+                    if let Some(spec) = translation.groups.iter().find(|g| g.group == a.id) {
+                        ha.snapshot.groups.retain(|g| g.group != spec.group);
+                        ha.snapshot.groups.push(ObservedHaGroup {
+                            group: spec.group.clone(),
+                            nodes: spec.nodes.clone(),
+                            restricted: spec.restricted,
+                            nofailback: spec.nofailback,
+                            comment: Some(spec.comment.clone()),
+                        });
+                    }
+                }
+                HaObjectKind::Rule => {
+                    if let Some(spec) = translation.rules.iter().find(|r| r.rule == a.id) {
+                        ha.snapshot.rules.retain(|r| r.rule != spec.rule);
+                        ha.snapshot.rules.push(ObservedHaRule {
+                            rule: spec.rule.clone(),
+                            rule_type: match spec.rule_type {
+                                HaRuleType::NodeAffinity => "node-affinity",
+                                HaRuleType::ResourceAffinity => "resource-affinity",
+                            }
+                            .to_string(),
+                            resources: spec.resources.clone(),
+                            nodes: spec.nodes.clone(),
+                            strict: spec.strict,
+                            affinity: spec.affinity.map(|af| {
+                                match af {
+                                    HaAffinity::Positive => "positive",
+                                    HaAffinity::Negative => "negative",
+                                }
+                                .to_string()
+                            }),
+                            disable: false,
+                            comment: Some(spec.comment.clone()),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(summarize_ha_actions(actions, false))
+    }
+
+    async fn verify_ha(
+        &self,
+        translation: &HaTranslation,
+        _timeout: std::time::Duration,
+    ) -> Result<HaVerifyReport, RunnerError> {
+        self.record_call("verify_ha".to_string());
+        let rules_mode = translation.mode == HaTranslationMode::NativeRules;
+        let snap = self.ha.lock().unwrap().snapshot.clone();
+        let actions = plan_ha_changes(&snap, translation, rules_mode);
+        let missing: Vec<String> = actions
+            .iter()
+            .filter(|a| a.outcome == HaApplyOutcome::Create)
+            .map(|a| a.id.clone())
+            .collect();
+        let mismatched: Vec<String> = actions
+            .iter()
+            .filter(|a| matches!(a.outcome, HaApplyOutcome::Update | HaApplyOutcome::Conflict))
+            .map(|a| a.id.clone())
+            .collect();
+        let status_pending =
+            crate::providers::proxmox::pending_ha_services(&snap.services, translation);
+        Ok(HaVerifyReport {
+            ok: missing.is_empty() && mismatched.is_empty() && status_pending.is_empty(),
+            checked: actions.len(),
+            missing,
+            mismatched,
+            status_pending,
+            polls: 1,
+            elapsed_ms: 0,
+        })
     }
 }

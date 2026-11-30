@@ -68,6 +68,11 @@ function makeMockCore(): CoreClient {
   return {
     coreVersion: vi.fn().mockResolvedValue('0.1.0'),
     samplePlan: vi.fn().mockResolvedValue(mockPlan()),
+    sampleClusterPlan: vi.fn().mockResolvedValue(mockPlan()),
+    solvePlacement: vi.fn(),
+    applyPlacement: vi.fn(),
+    translateHa: vi.fn(),
+    planCutover: vi.fn(),
     parseRvtoolsXlsx: vi.fn(),
     parseRvtoolsCsvBundle: vi.fn(),
     parseVmx: vi.fn(),

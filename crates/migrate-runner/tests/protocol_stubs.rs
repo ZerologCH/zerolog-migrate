@@ -600,6 +600,8 @@ async fn proxmox_protocol_stub_auth_query_params_storage_guard_and_vmid_protecti
             secure_boot: false,
             tpm_storage: None,
             nics: Vec::new(),
+            guest_agent: false,
+            activation_dummy_disk: None,
         })
         .await
         .unwrap_err();
@@ -625,6 +627,8 @@ async fn proxmox_protocol_stub_auth_query_params_storage_guard_and_vmid_protecti
             secure_boot: false,
             tpm_storage: None,
             nics: Vec::new(),
+            guest_agent: false,
+            activation_dummy_disk: None,
         })
         .await
         .unwrap_err();
@@ -657,6 +661,8 @@ async fn proxmox_protocol_stub_auth_query_params_storage_guard_and_vmid_protecti
                 mac_address: Some("00:50:56:aa:bb:cc".to_string()),
                 link_down: true,
             }],
+            guest_agent: false,
+            activation_dummy_disk: None,
         })
         .await
         .unwrap();
@@ -865,6 +871,8 @@ async fn proxmox_v6_legacy_ticket_auth_params_and_shared_staging() {
             secure_boot: true,
             tpm_storage: Some("nfs-share".to_string()),
             nics: Vec::new(),
+            guest_agent: false,
+            activation_dummy_disk: None,
         })
         .await
         .unwrap();
@@ -1083,6 +1091,8 @@ async fn proxmox_v74_iso_staging_import_and_cleanup() {
             secure_boot: true,
             tpm_storage: Some("local-lvm".to_string()),
             nics: Vec::new(),
+            guest_agent: false,
+            activation_dummy_disk: None,
         })
         .await
         .unwrap();

@@ -18,6 +18,7 @@ use migrate_runner::security::StoragePathGuard;
 use migrate_runner::state::StateStore;
 use tracing_subscriber::EnvFilter;
 
+mod cluster_cmds;
 mod live;
 
 use live::LiveConnectionArgs;
@@ -211,6 +212,18 @@ enum Commands {
         target_shared_staging_storage: Option<String>,
         #[arg(long, default_value_t = false)]
         rollback_after_verify: bool,
+        /// Warm-Migration: Anzahl Online-Delta-Runden vor dem Cutover
+        #[arg(long, default_value_t = 1)]
+        delta_iterations: u32,
+        /// Warm-Migration: selbst aktiviertes CBT nach Cutover/Rollback wieder abschalten
+        #[arg(long, default_value_t = false)]
+        revert_cbt: bool,
+        /// Warm-Migration: CBT nicht automatisch aktivieren (sonst Cold-Fallback)
+        #[arg(long, default_value_t = false)]
+        no_enable_cbt: bool,
+        /// Warm-Migration trotz vorhandener Kunden-Snapshots
+        #[arg(long, default_value_t = false)]
+        allow_existing_snapshots: bool,
     },
     /// Read-Only-Inspektion einer einzelnen Quell-VM (z.B. Integritaetsnachweis nach Migration)
     InspectSourceVm {
@@ -232,11 +245,44 @@ enum Commands {
         #[arg(long, default_value = "./data")]
         data_dir: PathBuf,
     },
+    /// Berechnet die N+1-Platzierung der VMs auf die Cluster-Nodes des Plans (offline)
+    Placement {
+        #[arg(long)]
+        plan: PathBuf,
+        /// Zuweisungen in den Plan schreiben (benoetigt --out)
+        #[arg(long, default_value_t = false)]
+        apply: bool,
+        /// Ausgabedatei fuer den Plan mit gesetzten Ziel-Nodes
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Uebersetzt vSphere HA/DRS in Proxmox-HA-Gruppen/-Regeln (offline, nur Vorschau)
+    HaTranslate {
+        #[arg(long)]
+        plan: PathBuf,
+        /// Proxmox-VE-Hauptversion des Ziels (7, 8 oder 9)
+        #[arg(long)]
+        pve_major: u32,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Schaetzt Cold-/Warm-Downtime je Welle und den Cutover-Zeitplan (offline)
+    CutoverPlan {
+        #[arg(long)]
+        plan: PathBuf,
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
     /// Backup-Verifikation und Restore-Operationen
     Backup {
         #[command(subcommand)]
         action: BackupAction,
     },
+    /// Live-Ziel-Cluster/HA: cluster-status, placement-nodes, ha-apply, ha-verify
+    #[command(flatten)]
+    Cluster(live::ClusterCommand),
 }
 
 #[derive(Debug, Subcommand)]
@@ -277,7 +323,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "cli_version": env!("CARGO_PKG_VERSION"),
                 "core_version": migrate_core::CORE_VERSION,
                 "cold_migration_supported": true,
-                "warm_migration_supported": false,
+                // Warm (CBT + Snapshots, ohne VDDK) braucht qemu-img fuer Delta-Patches; sonst Cold-Fallback.
+                "warm_migration_supported": conv.qemu_img_available,
+                "warm_migration_method": "cbt_snapshot_nfc_folder_delta",
                 "qemu_img_available": conv.qemu_img_available,
                 "qemu_img_version": conv.qemu_img_version,
                 "virt_v2v_available": conv.virt_v2v_available,
@@ -562,6 +610,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             target_shared_staging_pve,
             target_shared_staging_storage,
             rollback_after_verify,
+            delta_iterations,
+            revert_cbt,
+            no_enable_cbt,
+            allow_existing_snapshots,
         } => {
             let bdir = backup_dir.unwrap_or_else(|| data_dir.join("backups"));
             let target_shared_staging = build_shared_staging(
@@ -593,6 +645,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 staging_dir,
                 bdir,
                 rollback_after_verify,
+                migrate_runner::orchestrator::WarmOptions {
+                    delta_iterations,
+                    revert_cbt_after: revert_cbt,
+                    allow_enable_cbt: !no_enable_cbt,
+                    allow_existing_snapshots,
+                    ..Default::default()
+                },
             )
             .await?;
         }
@@ -649,6 +708,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )?;
             println!("{}", serde_json::to_string_pretty(&issued)?);
         }
+        Commands::Placement {
+            plan,
+            apply,
+            out,
+            json,
+        } => cluster_cmds::run_placement(plan, apply, out, json)?,
+        Commands::HaTranslate {
+            plan,
+            pve_major,
+            json,
+        } => cluster_cmds::run_ha_translate(plan, pve_major, json)?,
+        Commands::CutoverPlan { plan, json } => cluster_cmds::run_cutover_plan(plan, json)?,
+        Commands::Cluster(cmd) => live::run_cluster_command(cmd).await?,
         Commands::Backup { action } => match action {
             BackupAction::Verify { archive_dir } => {
                 let root = archive_dir

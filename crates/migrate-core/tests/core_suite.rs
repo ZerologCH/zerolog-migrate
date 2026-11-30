@@ -639,3 +639,128 @@ fn capability_matrix_never_claims_untested_hypervisors_as_supported() {
         }
     }
 }
+
+/// Regression (Phase-3-Lab, Windows Server 2022 UEFI + Secure Boot): `pre-enrolled-keys`
+/// folgt ausschliesslich der `efi_policy`.
+#[test]
+fn generator_efi_pre_enrolled_keys_follow_efi_policy() {
+    use migrate_core::models::EfiPolicy;
+    let mut plan = sample_inventory_plan();
+    plan.vms[0].target_config.efi_policy = EfiPolicy::PreserveUefiSecureBoot;
+    let gen = generate_configs(&plan, None).expect("generate configs");
+    assert!(gen.vm_commands[0].script.contains("pre-enrolled-keys=1"));
+
+    plan.vms[0].target_config.efi_policy = EfiPolicy::PreserveUefiNoSecureBoot;
+    let gen = generate_configs(&plan, None).expect("generate configs");
+    assert!(gen.vm_commands[0].script.contains("pre-enrolled-keys=0"));
+}
+
+/// Live-Lab (Windows Server 2022, VMware -> PVE): vorinstallierte VirtIO-Treiber ohne
+/// Boot-Start-Eintrag. `virtio_preinstalled_drivers` braucht kein virt-v2v, erzeugt nur eine
+/// Warnung mit Hinweis auf die zweiphasige Aktivierung und laesst `virtio_verified_drivers`
+/// unveraendert.
+#[test]
+fn validator_and_generator_windows_virtio_preinstalled_drivers() {
+    use migrate_core::diagnostics::{
+        MIG_VM_WINDOWS_VIRTIO_PREINSTALLED, MIG_VM_WINDOWS_VIRTIO_UNVERIFIED,
+    };
+    use migrate_core::models::{
+        GuestAdaptationPolicy, GuestOsFamily, NicOverride, TargetNicModel, VirtioActivationSettings,
+    };
+
+    let mut plan = sample_inventory_plan();
+    let idx = plan
+        .vms
+        .iter()
+        .position(|v| v.guest_os_family == GuestOsFamily::Windows)
+        .expect("Beispielplan enthaelt eine Windows-VM");
+    let win_id = plan.vms[idx].stable_id.clone();
+    plan.vms[idx].target_config.guest_adaptation_policy =
+        GuestAdaptationPolicy::VirtioPreinstalledDrivers;
+    plan.vms[idx].target_config.nic_overrides = vec![NicOverride {
+        device_key: plan.vms[idx].nics[0].device_key.clone(),
+        target_bridge: "vmbr1".to_string(),
+        target_vlan_id: Some(100),
+        model: TargetNicModel::Virtio,
+    }];
+
+    let res = validate_plan(&plan);
+    let win_diags: Vec<&Diagnostic> = res
+        .diagnostics
+        .iter()
+        .filter(|d| d.object_id == win_id)
+        .collect();
+    let pre = win_diags
+        .iter()
+        .find(|d| d.code == MIG_VM_WINDOWS_VIRTIO_PREINSTALLED)
+        .expect("Warnung fuer vorinstallierte Treiber");
+    assert_eq!(pre.severity, DiagnosticSeverity::Warning);
+    assert!(pre.cause.contains("Zweiphasige Aktivierung"));
+    assert!(pre.cause.contains("600 s"));
+    assert!(pre.remediation.contains("pnputil"));
+    assert!(
+        !win_diags
+            .iter()
+            .any(|d| d.code == MIG_VM_WINDOWS_VIRTIO_UNVERIFIED),
+        "VirtIO-Override mit neuer Policy darf nicht als unverifiziert gelten"
+    );
+    assert!(
+        !win_diags
+            .iter()
+            .any(|d| d.severity == DiagnosticSeverity::Blocker
+                && d.code.starts_with("MIG-VM-WINDOWS"))
+    );
+
+    // virtio_verified_drivers: Semantik unveraendert (keine neue Warnung, keine Unverified-Warnung).
+    let mut verified = plan.clone();
+    verified.vms[idx].target_config.guest_adaptation_policy =
+        GuestAdaptationPolicy::VirtioVerifiedDrivers;
+    let res = validate_plan(&verified);
+    assert!(!res.diagnostics.iter().any(|d| d.object_id == win_id
+        && (d.code == MIG_VM_WINDOWS_VIRTIO_PREINSTALLED
+            || d.code == MIG_VM_WINDOWS_VIRTIO_UNVERIFIED)));
+
+    // Abgeschaltete Aktivierung: Warnung nennt das INACCESSIBLE_BOOT_DEVICE-Risiko.
+    let mut disabled = plan.clone();
+    disabled.vms[idx].target_config.virtio_activation = Some(VirtioActivationSettings {
+        enabled: false,
+        ..VirtioActivationSettings::default()
+    });
+    let res = validate_plan(&disabled);
+    let d = res
+        .diagnostics
+        .iter()
+        .find(|d| d.object_id == win_id && d.code == MIG_VM_WINDOWS_VIRTIO_PREINSTALLED)
+        .unwrap();
+    assert!(d.cause.contains("INACCESSIBLE_BOOT_DEVICE"));
+
+    // Generator: Phase 1 auf sata0 + Dummy scsi30 + Agent, Phase 2 Umzug nach scsi0.
+    let gen = generate_configs(&plan, None).expect("generate configs");
+    let script = &gen
+        .vm_commands
+        .iter()
+        .find(|c| c.vm_stable_id == win_id)
+        .unwrap()
+        .script;
+    let vmid = plan.vms[idx].target_config.vmid.unwrap();
+    let pos = |needle: &str| {
+        script
+            .find(needle)
+            .unwrap_or_else(|| panic!("'{needle}' fehlt im Skript:\n{script}"))
+    };
+    let attach_sata = pos(&format!("qm set {vmid} --sata0 "));
+    let dummy = pos(&format!("qm set {vmid} --scsi30 "));
+    let agent = pos(&format!("qm set {vmid} --agent 1"));
+    let start = pos(&format!("qm start {vmid}"));
+    let ping = pos(&format!("qm guest cmd {vmid} ping"));
+    let shutdown = pos(&format!("qm shutdown {vmid} --timeout 300 --forceStop 0"));
+    let mv = pos("--delete sata0");
+    let del_dummy = pos(&format!("qm set {vmid} --delete scsi30"));
+    let boot_final = pos(&format!("qm set {vmid} --boot 'order=scsi0'"));
+    assert!(attach_sata < dummy && dummy < agent && agent < start);
+    assert!(start < ping && ping < shutdown && shutdown < mv);
+    assert!(mv < del_dummy && del_dummy < boot_final);
+    assert!(script.contains(&format!("qm set {vmid} --scsi0 ")));
+    assert!(script.contains(&format!("qm set {vmid} --net0 'virtio")));
+    assert!(script.contains(&format!("qm set {vmid} --boot 'order=sata0'")));
+}

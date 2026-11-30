@@ -1113,6 +1113,9 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                     <option value="none">Keine automatische Anpassung</option>
                     <option value="emulated_fallback">Emulierter Fallback (SATA / e1000)</option>
                     <option value="virtio_verified_drivers">VirtIO (Treiber verifiziert)</option>
+                    <option value="virtio_preinstalled_drivers">
+                      VirtIO (Treiber im Gast vorinstalliert, zweiphasige Aktivierung)
+                    </option>
                     <option value="linux_initramfs_policy">Linux Initramfs-Richtlinie</option>
                   </select>
                 </div>

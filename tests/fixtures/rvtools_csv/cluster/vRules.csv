@@ -1,0 +1,6 @@
+Cluster,Name,Type,Enabled,Mandatory,VMs,Hosts
+CL-PROD,Domain Controller trennen,VM-VM Anti-Affinity,True,True,dc-01; dc-02,
+CL-PROD,App zusammen,VM-VM Affinity,True,,"app-01, app-02",
+CL-PROD,Lizenz Host,VM-Host Must Run On,True,True,lic-01,esxi-03.example.local
+CL-PROD,Alt Regel,VM-VM Anti-Affinity,False,True,app-01;app-02,
+CL-PROD,Geist,VM-VM Anti-Affinity,True,True,dc-01;ghost-vm,

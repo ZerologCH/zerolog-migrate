@@ -474,7 +474,8 @@ fn cli_doctor_parse_validate_and_dry_run_smoke_test() {
     let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["qemu_img_available"], true);
     assert_eq!(doc["cold_migration_supported"], true);
-    assert_eq!(doc["warm_migration_supported"], false);
+    // CLI-doctor: Warm (CBT + Snapshots, ohne VDDK) haengt an qemu-img (Delta-Patches).
+    assert_eq!(doc["warm_migration_supported"], doc["qemu_img_available"]);
 
     // 2. parse + validate auf synthetischer VMX-Fixture
     let tmp = TempDir::new().unwrap();

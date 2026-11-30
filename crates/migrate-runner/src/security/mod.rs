@@ -1034,9 +1034,14 @@ impl TlsPinPolicy {
 
     /// Erstellt einen sicheren `reqwest::Client` mit rustls und `redirect::Policy::none()`.
     /// Verwendet NIEMALS `danger_accept_invalid_certs(true)`.
+    ///
+    /// `timeout` gilt als Verbindungsaufbau- und Lese-Leerlauf-Timeout, nicht als Gesamtdauer:
+    /// NFC-Disk-Downloads und PVE-Uploads grosser Disks dauern legitim viele Minuten
+    /// (Live-Lab: 40-GB-Windows-Disk brach mit Gesamt-Timeout nach 60 s ab).
     pub fn build_http_client(&self, timeout: Duration) -> Result<Client, RunnerError> {
         let mut builder = Client::builder()
-            .timeout(timeout)
+            .connect_timeout(timeout)
+            .read_timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
             .use_rustls_tls();
 

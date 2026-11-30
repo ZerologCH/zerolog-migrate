@@ -1,4 +1,10 @@
 import type {
+  ApplyPlacementResponse,
+  CutoverPlan,
+  HaTranslation,
+  PlacementResult,
+} from '../types/cluster';
+import type {
   AutoMapResponse,
   GeneratedConfigs,
   MigrationPlan,
@@ -16,6 +22,11 @@ export interface CsvBundleFile {
 export interface CoreClient {
   coreVersion(): Promise<string>;
   samplePlan(): Promise<MigrationPlan>;
+  sampleClusterPlan(): Promise<MigrationPlan>;
+  solvePlacement(plan: MigrationPlan): Promise<PlacementResult>;
+  applyPlacement(plan: MigrationPlan): Promise<ApplyPlacementResponse<MigrationPlan>>;
+  translateHa(plan: MigrationPlan, pveMajor: number): Promise<HaTranslation>;
+  planCutover(plan: MigrationPlan): Promise<CutoverPlan>;
   parseRvtoolsXlsx(bytes: Uint8Array): Promise<ParseResult>;
   parseRvtoolsCsvBundle(files: CsvBundleFile[]): Promise<ParseResult>;
   parseVmx(raw: string): Promise<ParseResult>;
@@ -92,6 +103,26 @@ export class WasmCoreClient implements CoreClient {
 
   samplePlan(): Promise<MigrationPlan> {
     return this.call<MigrationPlan>('samplePlan');
+  }
+
+  sampleClusterPlan(): Promise<MigrationPlan> {
+    return this.call<MigrationPlan>('sampleClusterPlan');
+  }
+
+  solvePlacement(plan: MigrationPlan): Promise<PlacementResult> {
+    return this.call<PlacementResult>('solvePlacement', plan);
+  }
+
+  applyPlacement(plan: MigrationPlan): Promise<ApplyPlacementResponse<MigrationPlan>> {
+    return this.call<ApplyPlacementResponse<MigrationPlan>>('applyPlacement', plan);
+  }
+
+  translateHa(plan: MigrationPlan, pveMajor: number): Promise<HaTranslation> {
+    return this.call<HaTranslation>('translateHa', { plan, pveMajor });
+  }
+
+  planCutover(plan: MigrationPlan): Promise<CutoverPlan> {
+    return this.call<CutoverPlan>('planCutover', plan);
   }
 
   parseRvtoolsXlsx(bytes: Uint8Array): Promise<ParseResult> {

@@ -203,6 +203,36 @@ async function run() {
     ]);
     assert.ok(download.suggestedFilename().endsWith('.json'), 'Plan-Export sollte .json sein');
 
+    // 1b. Cluster-Planung mit echtem WASM-Kern: Beispiel-Cluster, Platzierung, HA, Cutover, Exporte
+    await page.click('#tab-import');
+    await page.click('[data-testid="load-sample-cluster-import-btn"]');
+    await page.locator('[data-testid="planner-status"]', { hasText: /Beispiel-Cluster/ }).waitFor();
+    await page.click('#tab-cluster');
+    await page.waitForSelector('[data-testid="cluster-node-table"]');
+    await page.click('[data-testid="apply-placement-btn"]');
+    await page.waitForSelector('[data-testid="placement-result"]');
+    await page.waitForSelector('[data-testid="nplus-status"]');
+    const [reportDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.click('[data-testid="export-placement-report-btn"]'),
+    ]);
+    assert.ok(reportDownload.suggestedFilename().endsWith('.placement.json'));
+    await page.click('#tab-affinity');
+    await page.selectOption('[data-testid="pve-major-select"]', '8');
+    await page.click('[data-testid="translate-ha-btn"]');
+    await page.waitForSelector('[data-testid="ha-groups-table"]');
+    await page.selectOption('[data-testid="pve-major-select"]', '9');
+    await page.click('[data-testid="translate-ha-btn"]');
+    await page.waitForSelector('[data-testid="ha-rules-table"]');
+    await page.click('#tab-cutover');
+    await page.click('[data-testid="calculate-cutover-btn"]');
+    await page.waitForSelector('[data-testid="cutover-wave-table"]');
+    const [csvDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.click('[data-testid="export-cutover-csv-btn"]'),
+    ]);
+    assert.ok(csvDownload.suggestedFilename().endsWith('.cutover.csv'));
+
     // 2. Upload real fixtures: RVTools XLSX, Multi-CSV bundle, VMX
     await page.click('#tab-import');
     const fileInput = page.locator('[data-testid="file-upload-input"]');

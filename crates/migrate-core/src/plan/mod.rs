@@ -650,6 +650,8 @@ pub fn sample_inventory_plan() -> MigrationPlan {
                 health_checks: vec!["tcp:443".to_string()],
                 ..VmTargetConfig::default()
             },
+            ha: None,
+            change_tracking_enabled: None,
         },
         VmPlan {
             stable_id: format!("{vcenter_uuid}:vm-102"),
@@ -746,6 +748,8 @@ pub fn sample_inventory_plan() -> MigrationPlan {
                 health_checks: vec!["tcp:5432".to_string()],
                 ..VmTargetConfig::default()
             },
+            ha: None,
+            change_tracking_enabled: None,
         },
         VmPlan {
             stable_id: format!("{vcenter_uuid}:vm-103"),
@@ -822,6 +826,8 @@ pub fn sample_inventory_plan() -> MigrationPlan {
                 guest_adaptation_policy: GuestAdaptationPolicy::EmulatedFallback,
                 ..VmTargetConfig::default()
             },
+            ha: None,
+            change_tracking_enabled: None,
         },
         VmPlan {
             stable_id: format!("{vcenter_uuid}:vm-104"),
@@ -898,6 +904,8 @@ pub fn sample_inventory_plan() -> MigrationPlan {
                 migration_group_id: Some("group-apps".to_string()),
                 ..VmTargetConfig::default()
             },
+            ha: None,
+            change_tracking_enabled: None,
         },
         VmPlan {
             stable_id: format!("{vcenter_uuid}:vm-105"),
@@ -988,6 +996,8 @@ pub fn sample_inventory_plan() -> MigrationPlan {
                 guest_adaptation_policy: GuestAdaptationPolicy::LinuxInitramfsPolicy,
                 ..VmTargetConfig::default()
             },
+            ha: None,
+            change_tracking_enabled: None,
         },
         VmPlan {
             stable_id: format!("{vcenter_uuid}:vm-106"),
@@ -1064,6 +1074,8 @@ pub fn sample_inventory_plan() -> MigrationPlan {
                 migration_group_id: Some("group-apps".to_string()),
                 ..VmTargetConfig::default()
             },
+            ha: None,
+            change_tracking_enabled: None,
         },
     ];
 
@@ -1276,8 +1288,260 @@ pub fn sample_inventory_plan() -> MigrationPlan {
         ],
         vms,
         diagnostics: Vec::new(),
+        cluster_placement: None,
+        placement_rules: Vec::new(),
+        ha_policy: None,
+        cutover_planning: None,
     };
 
+    plan.plan_digest = Some(compute_plan_digest(&plan));
+    plan
+}
+
+/// Erzeugt einen Cluster-Beispielplan fuer Phase 3: drei Ziel-Nodes, acht VMs (zwei
+/// Domain-Controller mit harter Anti-Affinity, ein Affinity-Paar, eine VM-Host-Regel),
+/// HA-Einstellungen, zwei Migrationswellen und Cutover-Parameter. Alle Platzierungen
+/// sind noch offen (`target_node = None`), damit der Solver sie berechnen kann.
+pub fn sample_cluster_plan() -> MigrationPlan {
+    use crate::cluster::{
+        ClusterPlacementConfig, CutoverPlanningSettings, HaIsolationResponse, HaPolicy,
+        HaRestartPriority, HostMapping, PlacementNode, PlacementRule, PlacementRuleKind,
+        PlacementStrategy, PveHaState, RuleEnforcement, RuleOrigin, VmHaSettings,
+    };
+    const GIB: u64 = 1024 * 1024 * 1024;
+    const GB: u64 = 1_000_000_000;
+
+    let mut plan = sample_inventory_plan();
+    let vcenter_uuid = "52a4c910-8e43-4a2b-9d11-112233445566";
+    let template = plan.vms[0].clone();
+
+    // (moref, Name, vCPU, RAM GiB, Disk GB, Gruppe, HA-Prioritaet, CBT)
+    #[allow(clippy::type_complexity)]
+    let specs: [(
+        &str,
+        &str,
+        u32,
+        u64,
+        u64,
+        &str,
+        HaRestartPriority,
+        Option<bool>,
+    ); 8] = [
+        (
+            "vm-301",
+            "dc-01",
+            2,
+            4,
+            80,
+            "group-core",
+            HaRestartPriority::Highest,
+            Some(true),
+        ),
+        (
+            "vm-302",
+            "dc-02",
+            2,
+            4,
+            80,
+            "group-core",
+            HaRestartPriority::Highest,
+            Some(true),
+        ),
+        (
+            "vm-303",
+            "db-pg-01",
+            8,
+            32,
+            600,
+            "group-core",
+            HaRestartPriority::High,
+            Some(true),
+        ),
+        (
+            "vm-304",
+            "app-web-01",
+            4,
+            8,
+            120,
+            "group-apps",
+            HaRestartPriority::Medium,
+            Some(true),
+        ),
+        (
+            "vm-305",
+            "app-web-02",
+            4,
+            8,
+            120,
+            "group-apps",
+            HaRestartPriority::Medium,
+            None,
+        ),
+        (
+            "vm-306",
+            "lic-01",
+            2,
+            4,
+            60,
+            "group-apps",
+            HaRestartPriority::Low,
+            Some(false),
+        ),
+        (
+            "vm-307",
+            "file-01",
+            4,
+            16,
+            1500,
+            "group-apps",
+            HaRestartPriority::Low,
+            Some(true),
+        ),
+        (
+            "vm-308",
+            "mon-01",
+            2,
+            4,
+            100,
+            "group-apps",
+            HaRestartPriority::Disabled,
+            None,
+        ),
+    ];
+    let mut vms: Vec<VmPlan> = Vec::new();
+    for (i, (moref, name, vcpu, ram_gib, disk_gb, group, prio, cbt)) in specs.iter().enumerate() {
+        let mut vm = template.clone();
+        vm.stable_id = format!("{vcenter_uuid}:{moref}");
+        vm.moref = Some((*moref).to_string());
+        vm.vm_uuid = Some(format!("42010000-1111-2222-3333-0000000003{:02}", i + 1));
+        vm.name = (*name).to_string();
+        vm.cpu_sockets = Some(1);
+        vm.cpu_cores_per_socket = Some(*vcpu);
+        vm.memory_bytes = Some(ram_gib * GIB);
+        vm.memory_mb = Some(ram_gib * 1024);
+        vm.disks[0].virtual_size_bytes = Some(disk_gb * GB);
+        vm.disks[0].size_gb = Some(*disk_gb as f64);
+        vm.disks[0].used_bytes = Some(disk_gb * GB / 2);
+        vm.nics[0].mac_address = Some(format!("00:50:56:9a:03:{:02x}", i + 1));
+        vm.nics[0].ip_addresses = vec![format!("10.20.100.{}", 31 + i)];
+        vm.ha = Some(VmHaSettings {
+            restart_priority: *prio,
+            isolation_response: HaIsolationResponse::ClusterDefault,
+            vm_monitoring: None,
+        });
+        vm.change_tracking_enabled = *cbt;
+        vm.target_config.target_node = None;
+        vm.target_config.vmid = Some(301 + i as u32);
+        vm.target_config.start_order = Some(1 + i as u32);
+        vm.target_config.depends_on_vms = Vec::new();
+        vm.target_config.migration_group_id = Some((*group).to_string());
+        vms.push(vm);
+    }
+    let id = |n: &str| format!("{vcenter_uuid}:{n}");
+
+    plan.plan_id = "sample-ch-cluster-01".to_string();
+    plan.inventory_fingerprint = Some(compute_inventory_fingerprint(&vms));
+    plan.vms = vms;
+    plan.target.nodes.push(TargetNode {
+        node_id: "pve-03".to_string(),
+        name: "pve-03".to_string(),
+        online: true,
+        cpu_cores: Some(32),
+        memory_total_bytes: Some(128 * GIB),
+        memory_free_bytes: Some(100 * GIB),
+        cpu_features: vec!["aes".to_string(), "avx2".to_string()],
+        existing_vmids: Vec::new(),
+        existing_macs: Vec::new(),
+    });
+    plan.target.pve_version = Some("9.0.3".to_string());
+    plan.cluster_placement = Some(ClusterPlacementConfig {
+        nodes: ["pve-01", "pve-02", "pve-03"]
+            .iter()
+            .map(|n| PlacementNode {
+                name: (*n).to_string(),
+                ram_mb: 131_072,
+                vcpu: 64,
+                storage_gb: 4_000,
+                online: true,
+                labels: Vec::new(),
+            })
+            .collect(),
+        cpu_overcommit_percent: 400,
+        ram_overcommit_percent: 100,
+        storage_overcommit_percent: 100,
+        ram_reserve_mb_per_node: 4096,
+        shared_storage_gb: 0,
+        require_n_plus_one: true,
+        strategy: PlacementStrategy::Balanced,
+    });
+    plan.placement_rules = vec![
+        PlacementRule {
+            rule_id: "rule-dc-anti".to_string(),
+            name: "Domain-Controller trennen".to_string(),
+            kind: PlacementRuleKind::VmVmAntiAffinity,
+            enforcement: RuleEnforcement::Must,
+            enabled: true,
+            vm_ids: vec![id("vm-301"), id("vm-302")],
+            nodes: Vec::new(),
+            source_hosts: Vec::new(),
+            origin: RuleOrigin::VsphereDrs,
+        },
+        PlacementRule {
+            rule_id: "rule-web-together".to_string(),
+            name: "Web-Paar zusammen".to_string(),
+            kind: PlacementRuleKind::VmVmAffinity,
+            enforcement: RuleEnforcement::Must,
+            enabled: true,
+            vm_ids: vec![id("vm-304"), id("vm-305")],
+            nodes: Vec::new(),
+            source_hosts: Vec::new(),
+            origin: RuleOrigin::VsphereDrs,
+        },
+        PlacementRule {
+            rule_id: "rule-lic-host".to_string(),
+            name: "Lizenz-VM auf lizenzierten Hosts".to_string(),
+            kind: PlacementRuleKind::VmHostAffinity,
+            enforcement: RuleEnforcement::Must,
+            enabled: true,
+            vm_ids: vec![id("vm-306")],
+            nodes: Vec::new(),
+            source_hosts: vec![
+                "esxi-02.example.local".to_string(),
+                "esxi-03.example.local".to_string(),
+            ],
+            origin: RuleOrigin::VsphereDrs,
+        },
+    ];
+    plan.ha_policy = Some(HaPolicy {
+        source_ha_enabled: Some(true),
+        source_drs_enabled: Some(true),
+        source_default_restart_priority: HaRestartPriority::Medium,
+        source_default_isolation_response: HaIsolationResponse::PowerOff,
+        host_mapping: vec![
+            HostMapping {
+                source_host: "esxi-01.example.local".to_string(),
+                target_node: "pve-01".to_string(),
+            },
+            HostMapping {
+                source_host: "esxi-02.example.local".to_string(),
+                target_node: "pve-02".to_string(),
+            },
+            HostMapping {
+                source_host: "esxi-03.example.local".to_string(),
+                target_node: "pve-03".to_string(),
+            },
+        ],
+        translate_to_pve_ha: true,
+        pve_ha_state: PveHaState::Started,
+        max_restart: 1,
+        max_relocate: 1,
+    });
+    plan.cutover_planning = Some(CutoverPlanningSettings {
+        bandwidth_mbps: 10_000,
+        parallel_streams: 2,
+        max_wave_downtime_minutes: 120,
+        ..CutoverPlanningSettings::default()
+    });
     plan.plan_digest = Some(compute_plan_digest(&plan));
     plan
 }

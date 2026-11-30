@@ -1,9 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { OfflineAdapter } from '../../adapters/OfflineAdapter';
+import { AffinityHaPanel } from '../../components/AffinityHaPanel';
 import { CapacitySummary } from '../../components/CapacitySummary';
+import { ClusterPanel } from '../../components/ClusterPanel';
 import { ConfigDiffViewer } from '../../components/ConfigDiffViewer';
+import { CutoverPanel } from '../../components/CutoverPanel';
 import { DiagnosticList } from '../../components/DiagnosticList';
 import { VirtualizedVmTable } from '../../components/VirtualizedVmTable';
+import type { CutoverPlan, HaTranslation, PlacementResult } from '../../types/cluster';
 import type {
   Diagnostic,
   DiskFormat,
@@ -13,6 +17,13 @@ import type {
   ValidationResult,
   VlanMode,
 } from '../../types/plan';
+import {
+  buildCutoverCsv,
+  buildPlacementReportJson,
+  cutoverInputSignature,
+  haInputSignature,
+  placementInputSignature,
+} from '../../utils/cluster';
 import { triggerTextDownload } from '../../utils/format';
 
 interface OfflinePlannerProps {
@@ -28,7 +39,10 @@ const STEPS = [
   { id: 'selection', label: '3. VM-Auswahl' },
   { id: 'network', label: '4. Netzwerk-Mapping' },
   { id: 'storage', label: '5. Storage-Mapping' },
-  { id: 'review', label: '6. Review & Export' },
+  { id: 'cluster', label: '6. Ziel-Cluster & N+1' },
+  { id: 'affinity', label: '7. Affinitaet & HA' },
+  { id: 'cutover', label: '8. Cutover & Wellen' },
+  { id: 'review', label: '9. Review & Export' },
 ] as const;
 
 type StepId = (typeof STEPS)[number]['id'];
@@ -55,6 +69,11 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
   const [localSaveEnabled, setLocalSaveEnabled] = useState(adapter.getLocalSaveEnabled());
   const [hasLocalData, setHasLocalData] = useState(adapter.hasLocalSavedData());
   const [lastExportDigest, setLastExportDigest] = useState<string | null>(null);
+
+  const [placement, setPlacement] = useState<{ result: PlacementResult; sig: string } | null>(null);
+  const [haState, setHaState] = useState<{ result: HaTranslation; sig: string } | null>(null);
+  const [cutoverState, setCutoverState] = useState<{ result: CutoverPlan; sig: string } | null>(null);
+  const [pveMajor, setPveMajor] = useState(9);
 
   const [newBridgeName, setNewBridgeName] = useState('vmbr1');
   const [newStorageId, setNewStorageId] = useState('local-lvm');
@@ -104,6 +123,9 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
       setValidation(val);
       setParseDiagnostics([]);
       setParseStats(null);
+      setPlacement(null);
+      setHaState(null);
+      setCutoverState(null);
       setGeneratedConfigs(null);
       setHasLocalData(adapter.hasLocalSavedData());
       setStatusMessage(`Beispielinventar geladen (${loaded.vms.length} VMs).`);
@@ -126,6 +148,9 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
       setValidation(res.validation);
       setParseDiagnostics(res.parseDiagnostics);
       setParseStats(res.parseStats);
+      setPlacement(null);
+      setHaState(null);
+      setCutoverState(null);
       setGeneratedConfigs(null);
       setHasLocalData(adapter.hasLocalSavedData());
       setStatusMessage(
@@ -253,6 +278,155 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
       setBusy(false);
     }
   };
+
+  // Lokale Bearbeitung der Cluster-Felder: kein WASM-Aufruf, Berechnung nur auf Knopfdruck.
+  const handleClusterEdit = (next: MigrationPlan) => {
+    setPlan(next);
+    adapter.persistIfAllowed(next);
+  };
+
+  const handleLoadSampleCluster = async () => {
+    setBusy(true);
+    setError(null);
+    setStatusMessage(null);
+    try {
+      const { plan: loaded, validation: val } = await adapter.loadSampleClusterPlan();
+      setPlan(loaded);
+      setValidation(val);
+      setParseDiagnostics([]);
+      setParseStats(null);
+      setGeneratedConfigs(null);
+      setPlacement(null);
+      setHaState(null);
+      setCutoverState(null);
+      setHasLocalData(adapter.hasLocalSavedData());
+      setStatusMessage(
+        `Beispiel-Cluster geladen (${loaded.cluster_placement?.nodes.length ?? 0} Nodes, ${loaded.vms.length} VMs).`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSolvePlacement = async () => {
+    if (!plan) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await adapter.solvePlacement(plan);
+      setPlacement({ result, sig: placementInputSignature(plan) });
+      setStatusMessage(
+        `Platzierung geprueft: ${result.assignments.length} VMs passen, ${result.unplaced.length} nicht. Der Plan blieb unveraendert.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleApplyPlacement = async () => {
+    if (!plan) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await adapter.applyPlacement(plan);
+      setPlan(res.plan);
+      setValidation(res.validation);
+      setGeneratedConfigs(null);
+      setPlacement({ result: res.result, sig: placementInputSignature(res.plan) });
+      setHasLocalData(adapter.hasLocalSavedData());
+      setStatusMessage(
+        `${res.result.assignments.length} VMs platziert, ${res.result.unplaced.length} nicht platziert. Ziel-Node je VM sehen Sie unter 3. VM-Auswahl.`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTranslateHa = async () => {
+    if (!plan) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await adapter.translateHa(plan, pveMajor);
+      setHaState({ result, sig: haInputSignature(plan, pveMajor) });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const computeCutover = async (): Promise<CutoverPlan | null> => {
+    if (!plan) return null;
+    const result = await adapter.planCutover(plan);
+    setCutoverState({ result, sig: cutoverInputSignature(plan) });
+    return result;
+  };
+
+  const handleCalculateCutover = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await computeCutover();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportCutoverCsv = async () => {
+    if (!plan) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const cutover = cutoverState?.result ?? (await computeCutover());
+      if (!cutover) return;
+      triggerTextDownload(
+        `${plan.plan_id || 'migration-plan'}.cutover.csv`,
+        buildCutoverCsv(cutover),
+        'text/csv;charset=utf-8',
+      );
+      setStatusMessage('Cutover-Plan als CSV lokal exportiert.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportPlacementReport = async () => {
+    if (!plan) return;
+    setBusy(true);
+    setError(null);
+    try {
+      let result = placement?.result ?? null;
+      if (!result) {
+        result = await adapter.solvePlacement(plan);
+        setPlacement({ result, sig: placementInputSignature(plan) });
+      }
+      triggerTextDownload(
+        `${plan.plan_id || 'migration-plan'}.placement.json`,
+        buildPlacementReportJson(plan, result),
+        'application/json;charset=utf-8',
+      );
+      setStatusMessage('Placement-Bericht lokal exportiert.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const placementStale = !!plan && !!placement && placement.sig !== placementInputSignature(plan);
+  const haStale = !!plan && !!haState && haState.sig !== haInputSignature(plan, pveMajor);
+  const cutoverStale = !!plan && !!cutoverState && cutoverState.sig !== cutoverInputSignature(plan);
 
   const updateVm = (stableId: string, updater: (vm: MigrationPlan['vms'][number]) => MigrationPlan['vms'][number]) => {
     if (!plan) return;
@@ -473,6 +647,15 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                   data-testid="load-sample-btn"
                 >
                   {busy ? 'Wird verarbeitet...' : 'Beispielinventar laden'}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!wasmReady || busy}
+                  onClick={() => void handleLoadSampleCluster()}
+                  data-testid="load-sample-cluster-import-btn"
+                >
+                  Beispiel-Cluster laden
                 </button>
                 {hasLocalData ? (
                   <button
@@ -1029,6 +1212,66 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
         </section>
       ) : null}
 
+      {step === 'cluster' ? (
+        <section
+          id="panel-cluster"
+          role="tabpanel"
+          aria-labelledby="tab-cluster"
+          className="stack-md"
+        >
+          <ClusterPanel
+            plan={plan}
+            busy={busy}
+            result={placement?.result ?? null}
+            resultStale={placementStale}
+            onPlanChange={handleClusterEdit}
+            onSolve={() => void handleSolvePlacement()}
+            onApply={() => void handleApplyPlacement()}
+            onLoadSampleCluster={() => void handleLoadSampleCluster()}
+            onExportReport={() => void handleExportPlacementReport()}
+          />
+        </section>
+      ) : null}
+
+      {step === 'affinity' ? (
+        <section
+          id="panel-affinity"
+          role="tabpanel"
+          aria-labelledby="tab-affinity"
+          className="stack-md"
+        >
+          <AffinityHaPanel
+            plan={plan}
+            busy={busy}
+            pveMajor={pveMajor}
+            onPveMajorChange={setPveMajor}
+            translation={haState?.result ?? null}
+            translationStale={haStale}
+            onPlanChange={handleClusterEdit}
+            onTranslate={() => void handleTranslateHa()}
+          />
+        </section>
+      ) : null}
+
+      {step === 'cutover' ? (
+        <section
+          id="panel-cutover"
+          role="tabpanel"
+          aria-labelledby="tab-cutover"
+          className="stack-md"
+        >
+          <CutoverPanel
+            plan={plan}
+            busy={busy}
+            cutover={cutoverState?.result ?? null}
+            cutoverStale={cutoverStale}
+            onPlanChange={handleClusterEdit}
+            onCalculate={() => void handleCalculateCutover()}
+            onExportCsv={() => void handleExportCutoverCsv()}
+          />
+        </section>
+      ) : null}
+
       {step === 'review' ? (
         <section
           id="panel-review"
@@ -1061,6 +1304,24 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                       data-testid="export-inventory-csv-btn"
                     >
                       Inventar als CSV exportieren
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busy}
+                      onClick={() => void handleExportPlacementReport()}
+                      data-testid="export-placement-report-review-btn"
+                    >
+                      Placement-Bericht (JSON)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busy}
+                      onClick={() => void handleExportCutoverCsv()}
+                      data-testid="export-cutover-csv-review-btn"
+                    >
+                      Cutover-Plan (CSV)
                     </button>
                   </div>
                 </div>

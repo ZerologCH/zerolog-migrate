@@ -1,0 +1,2 @@
+Name,HA enabled,DRS enabled,Isolation Response,Restart Priority
+CL-PROD,True,True,PowerOff,Medium

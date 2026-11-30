@@ -207,6 +207,22 @@
       "type": "array",
       "items": { "$ref": "#/$defs/Diagnostic" },
       "default": []
+    },
+    "cluster_placement": {
+      "$ref": "#/$defs/ClusterPlacementConfig"
+    },
+    "placement_rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PlacementRule"
+      },
+      "default": []
+    },
+    "ha_policy": {
+      "$ref": "#/$defs/HaPolicy"
+    },
+    "cutover_planning": {
+      "$ref": "#/$defs/CutoverPlanningSettings"
     }
   },
   "$defs": {
@@ -394,6 +410,8 @@
         "has_pci_passthrough": { "type": ["boolean", "null"] },
         "has_vgpu": { "type": ["boolean", "null"] },
         "ha_automation_active": { "type": ["boolean", "null"] },
+        "ha": { "$ref": "#/$defs/VmHaSettings" },
+        "change_tracking_enabled": { "type": ["boolean", "null"] },
         "special_workload": {
           "type": "string",
           "enum": ["none", "domain_controller", "database", "cluster_node", "license_server", "unknown"],
@@ -418,7 +436,7 @@
         "vmid": { "type": ["integer", "null"], "minimum": 100, "maximum": 999999999 },
         "cpu_model": { "type": "string", "default": "x86-64-v2-AES" },
         "machine_type": { "type": "string", "default": "q35" },
-        "efi_policy": { "type": "string", "enum": ["none", "preserve_uefi_no_secure_boot", "manual_review"], "default": "none" },
+        "efi_policy": { "type": "string", "enum": ["none", "preserve_uefi_no_secure_boot", "preserve_uefi_secure_boot", "manual_review"], "default": "none" },
         "tpm_policy": { "type": "string", "enum": ["none", "manual_review"], "default": "none" },
         "boot_order": { "type": "array", "items": { "type": "string" }, "default": [] },
         "start_order": { "type": ["integer", "null"], "minimum": 0 },
@@ -427,8 +445,22 @@
         "migration_group_id": { "type": ["string", "null"] },
         "guest_adaptation_policy": {
           "type": "string",
-          "enum": ["none", "emulated_fallback", "virtio_verified_drivers", "linux_initramfs_policy"],
+          "enum": ["none", "emulated_fallback", "virtio_verified_drivers", "linux_initramfs_policy", "virtio_preinstalled_drivers"],
           "default": "none"
+        },
+        "virtio_activation": {
+          "type": ["object", "null"],
+          "description": "Zweiphasige VirtIO-Treiberaktivierung fuer Windows mit guest_adaptation_policy='virtio_preinstalled_drivers'. Fehlt = Standardwerte, aktiv.",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "activation_timeout_seconds": { "type": "integer", "minimum": 0, "default": 600 },
+            "activation_settle_seconds": { "type": "integer", "minimum": 0, "default": 60 },
+            "activation_fallback_seconds": { "type": "integer", "minimum": 0, "default": 300 },
+            "shutdown_timeout_seconds": { "type": "integer", "minimum": 1, "default": 300 },
+            "poll_interval_ms": { "type": "integer", "minimum": 1, "default": 5000 },
+            "guest_agent": { "type": "boolean", "default": true }
+          }
         },
         "health_checks": {
           "type": "array",
@@ -465,6 +497,349 @@
             }
           },
           "default": []
+        }
+      }
+    },
+    "PlacementNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "ram_mb",
+        "vcpu"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ram_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "vcpu": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "storage_gb": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "online": {
+          "type": "boolean",
+          "default": true
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      }
+    },
+    "ClusterPlacementConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "nodes"
+      ],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlacementNode"
+          }
+        },
+        "cpu_overcommit_percent": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 400
+        },
+        "ram_overcommit_percent": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 100
+        },
+        "storage_overcommit_percent": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 100
+        },
+        "ram_reserve_mb_per_node": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 2048
+        },
+        "shared_storage_gb": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "require_n_plus_one": {
+          "type": "boolean",
+          "default": true
+        },
+        "strategy": {
+          "type": "string",
+          "enum": [
+            "balanced",
+            "pack"
+          ],
+          "default": "balanced"
+        }
+      }
+    },
+    "PlacementRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rule_id",
+        "name",
+        "kind",
+        "vm_ids"
+      ],
+      "properties": {
+        "rule_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "vm_vm_anti_affinity",
+            "vm_vm_affinity",
+            "vm_host_affinity",
+            "vm_host_anti_affinity"
+          ]
+        },
+        "enforcement": {
+          "type": "string",
+          "enum": [
+            "must",
+            "should"
+          ],
+          "default": "should"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "vm_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "source_hosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        },
+        "origin": {
+          "type": "string",
+          "enum": [
+            "vsphere_drs",
+            "rvtools",
+            "user"
+          ],
+          "default": "user"
+        }
+      }
+    },
+    "VmHaSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "restart_priority": {
+          "type": "string",
+          "enum": [
+            "disabled",
+            "lowest",
+            "low",
+            "medium",
+            "high",
+            "highest",
+            "cluster_default"
+          ],
+          "default": "cluster_default"
+        },
+        "isolation_response": {
+          "type": "string",
+          "enum": [
+            "none",
+            "power_off",
+            "shutdown",
+            "cluster_default"
+          ],
+          "default": "cluster_default"
+        },
+        "vm_monitoring": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "HostMapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_host",
+        "target_node"
+      ],
+      "properties": {
+        "source_host": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target_node": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "HaPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source_ha_enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "source_drs_enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "source_default_restart_priority": {
+          "type": "string",
+          "enum": [
+            "disabled",
+            "lowest",
+            "low",
+            "medium",
+            "high",
+            "highest",
+            "cluster_default"
+          ],
+          "default": "cluster_default"
+        },
+        "source_default_isolation_response": {
+          "type": "string",
+          "enum": [
+            "none",
+            "power_off",
+            "shutdown",
+            "cluster_default"
+          ],
+          "default": "cluster_default"
+        },
+        "host_mapping": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HostMapping"
+          },
+          "default": []
+        },
+        "translate_to_pve_ha": {
+          "type": "boolean",
+          "default": true
+        },
+        "pve_ha_state": {
+          "type": "string",
+          "enum": [
+            "started",
+            "stopped",
+            "ignored"
+          ],
+          "default": "started"
+        },
+        "max_restart": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 1
+        },
+        "max_relocate": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 1
+        }
+      }
+    },
+    "CutoverPlanningSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bandwidth_mbps": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1000
+        },
+        "parallel_streams": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2
+        },
+        "max_wave_downtime_minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 240
+        },
+        "change_rate_percent_per_day": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 5
+        },
+        "warm_sync_interval_minutes": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 30
+        },
+        "boot_overhead_minutes": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 5
+        },
+        "efficiency_percent": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 70
+        },
+        "target_import_mbps": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 4000
+        },
+        "mode_override": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "cold",
+            "warm",
+            null
+          ]
         }
       }
     },

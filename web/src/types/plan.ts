@@ -1,3 +1,11 @@
+import type {
+  ClusterPlacementConfig,
+  CutoverPlanningSettings,
+  HaPolicy,
+  PlacementRule,
+  VmHaSettings,
+} from './cluster';
+
 export const SOURCE_PROVIDER_TYPES = [
   'vmware_vcenter',
   'vmware_esxi',
@@ -109,6 +117,7 @@ export type SpecialWorkload = (typeof SPECIAL_WORKLOADS)[number];
 export const EFI_POLICIES = [
   'none',
   'preserve_uefi_no_secure_boot',
+  'preserve_uefi_secure_boot',
   'manual_review',
 ] as const;
 export type EfiPolicy = (typeof EFI_POLICIES)[number];
@@ -121,6 +130,7 @@ export const GUEST_ADAPTATION_POLICIES = [
   'emulated_fallback',
   'virtio_verified_drivers',
   'linux_initramfs_policy',
+  'virtio_preinstalled_drivers',
 ] as const;
 export type GuestAdaptationPolicy = (typeof GUEST_ADAPTATION_POLICIES)[number];
 
@@ -324,6 +334,19 @@ export interface VmTargetConfig {
   health_checks: string[];
   disk_overrides: DiskOverride[];
   nic_overrides: NicOverride[];
+  /** Nur fuer `virtio_preinstalled_drivers` (Windows); fehlt = Standardwerte, aktiv. */
+  virtio_activation?: VirtioActivationSettings | null;
+}
+
+/** Zweiphasige VirtIO-Treiberaktivierung (SATA-Boot mit Dummy-Disk, dann Umzug nach SCSI). */
+export interface VirtioActivationSettings {
+  enabled?: boolean;
+  activation_timeout_seconds?: number;
+  activation_settle_seconds?: number;
+  activation_fallback_seconds?: number;
+  shutdown_timeout_seconds?: number;
+  poll_interval_ms?: number;
+  guest_agent?: boolean;
 }
 
 export interface VmPlan {
@@ -361,6 +384,10 @@ export interface VmPlan {
   has_pci_passthrough?: boolean | null;
   has_vgpu?: boolean | null;
   ha_automation_active?: boolean | null;
+  /** vSphere-HA-Einstellungen der VM (optional, Phase 3). */
+  ha?: VmHaSettings | null;
+  /** Changed Block Tracking an der Quell-VM (Voraussetzung fuer Warm-Sync). */
+  change_tracking_enabled?: boolean | null;
   special_workload: SpecialWorkload;
   disks: SourceDisk[];
   nics: SourceNic[];
@@ -394,6 +421,10 @@ export interface MigrationPlan {
   migration_groups: MigrationGroup[];
   vms: VmPlan[];
   diagnostics: Diagnostic[];
+  cluster_placement?: ClusterPlacementConfig | null;
+  placement_rules?: PlacementRule[];
+  ha_policy?: HaPolicy | null;
+  cutover_planning?: CutoverPlanningSettings | null;
 }
 
 export interface NodeCapacityReport {

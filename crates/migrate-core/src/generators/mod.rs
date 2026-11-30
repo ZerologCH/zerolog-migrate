@@ -212,11 +212,28 @@ pub fn generate_configs(
     let (network_interfaces_proposed, network_interfaces_diff) =
         build_network_interfaces_proposal(plan, current_interfaces, &mut warnings)?;
 
+    // Phase 3: HA-Skript nur, wenn der Plan HA-/Regelangaben enthaelt (rueckwaertskompatibel).
+    let ha_script = if plan.ha_policy.is_some() || !plan.placement_rules.is_empty() {
+        let translation =
+            crate::cluster::ha::translate_ha(plan, crate::cluster::ha::pve_major_from_plan(plan));
+        warnings.extend(
+            translation
+                .diagnostics
+                .iter()
+                .filter(|d| d.severity != crate::models::DiagnosticSeverity::Info)
+                .cloned(),
+        );
+        Some(crate::cluster::ha::render_ha_script(&translation))
+    } else {
+        None
+    };
+
     Ok(GeneratedConfigs {
         vm_commands,
         network_interfaces_proposed,
         network_interfaces_diff,
         warnings,
+        ha_script,
     })
 }
 
@@ -262,6 +279,7 @@ fn build_vm_qm_commands(
             if let Some(st) = first_storage {
                 validate_storage_id(st)?;
                 let pre_enrolled = match vm.target_config.efi_policy {
+                    EfiPolicy::PreserveUefiSecureBoot => 1,
                     EfiPolicy::PreserveUefiNoSecureBoot | EfiPolicy::None => 0,
                     EfiPolicy::ManualReview => 0,
                 };
@@ -285,6 +303,14 @@ fn build_vm_qm_commands(
     }
 
     cmds.push(create_cmd);
+
+    // Zweiphasige VirtIO-Aktivierung (Windows, `virtio_preinstalled_drivers`): Boot-Disk
+    // zuerst an sata0, Dummy-Disk am virtio-scsi-Controller, danach Umzug nach scsi.
+    let activation = vm
+        .target_config
+        .effective_virtio_activation(vm.guest_os_family);
+    let mut activation_move: Option<(String, String, String)> = None;
+    let mut used_scsi_slots: BTreeSet<u32> = BTreeSet::new();
 
     let mut first_boot_device: Option<String> = None;
     for (idx, disk) in vm.disks.iter().enumerate() {
@@ -336,11 +362,24 @@ fn build_vm_qm_commands(
         }
         cmds.push(import_cmd);
 
-        let dev_slot = format!("{}{slot}", bus.as_str());
+        let vol_spec = format!("{storage_id}:vm-{vmid}-disk-{idx}");
+        let bus = if activation.is_some() && idx == 0 {
+            TargetDiskBus::Scsi
+        } else {
+            bus
+        };
+        if bus == TargetDiskBus::Scsi {
+            used_scsi_slots.insert(slot);
+        }
+        let mut dev_slot = format!("{}{slot}", bus.as_str());
+        if activation.is_some() && idx == 0 {
+            let final_dev = dev_slot.clone();
+            dev_slot = "sata0".to_string();
+            activation_move = Some((dev_slot.clone(), final_dev, vol_spec.clone()));
+        }
         if first_boot_device.is_none() {
             first_boot_device = Some(dev_slot.clone());
         }
-        let vol_spec = format!("{storage_id}:vm-{vmid}-disk-{idx}");
         cmds.push(format!(
             "qm set {vmid} --{dev_slot} {}",
             posix_single_quote(&vol_spec)
@@ -409,7 +448,37 @@ fn build_vm_qm_commands(
         ));
     }
 
-    if let Some(boot_dev) = vm
+    if let (Some(settings), Some((sata_dev, final_dev, vol_spec))) =
+        (activation.as_ref(), activation_move.as_ref())
+    {
+        // Phase 1 bootet von sata0; die geplante Boot-Reihenfolge gilt erst nach dem Umzug.
+        cmds.push(format!(
+            "qm set {vmid} --boot {}",
+            posix_single_quote(&format!("order={sata_dev}"))
+        ));
+        let final_boot = vm
+            .target_config
+            .boot_order
+            .first()
+            .cloned()
+            .unwrap_or_else(|| final_dev.clone());
+        validate_simple_token(&final_boot, "boot_order")?;
+        let storage_id = vol_spec.split(':').next().unwrap_or_default();
+        let dummy_slot = (0..=30u32)
+            .rev()
+            .find(|s| !used_scsi_slots.contains(s))
+            .unwrap_or(30);
+        cmds.extend(virtio_activation_commands(
+            vmid,
+            settings,
+            storage_id,
+            dummy_slot,
+            sata_dev,
+            final_dev,
+            vol_spec,
+            &final_boot,
+        ));
+    } else if let Some(boot_dev) = vm
         .target_config
         .boot_order
         .first()
@@ -432,6 +501,75 @@ fn build_vm_qm_commands(
 
     let _ = warnings;
     Ok(cmds)
+}
+
+/// `qm`-Sequenz der zweiphasigen VirtIO-Aktivierung (entspricht dem Runner-Ablauf).
+#[allow(clippy::too_many_arguments)]
+fn virtio_activation_commands(
+    vmid: u32,
+    settings: &crate::models::VirtioActivationSettings,
+    storage_id: &str,
+    dummy_slot: u32,
+    sata_dev: &str,
+    final_dev: &str,
+    vol_spec: &str,
+    final_boot: &str,
+) -> Vec<String> {
+    let poll_s = (settings.poll_interval_ms / 1000).max(1);
+    let polls = settings.activation_timeout_seconds.div_ceil(poll_s);
+    let shutdown_timeout = settings.shutdown_timeout_seconds.max(1);
+    let mut cmds = vec![
+        "# --- Windows-VirtIO-Aktivierung Phase 1: Treiber per PnP binden lassen ---".to_string(),
+        "# Temporaere 1-GiB-Dummy-Disk an virtio-scsi-single (wird in Phase 2 wieder entfernt)"
+            .to_string(),
+        format!(
+            "qm set {vmid} --scsi{dummy_slot} {}",
+            posix_single_quote(&format!("{storage_id}:1"))
+        ),
+    ];
+    if settings.guest_agent {
+        cmds.push(format!(
+            "qm set {vmid} --agent 1  # virtio-serial fuer qemu-ga, ohne Agent harmlos"
+        ));
+    }
+    cmds.push(
+        "# Isolierter Start: alle NICs bleiben link_down=1 bzw. am isolierten Testnetz".to_string(),
+    );
+    cmds.push(format!("qm start {vmid}"));
+    cmds.push(format!(
+        "# Agent-Ping bis {} s; danach {} s fuer PnP. Ohne Agent zeitbasiert weitere {} s warten.",
+        settings.activation_timeout_seconds,
+        settings.activation_settle_seconds,
+        settings.activation_fallback_seconds
+    ));
+    cmds.push(format!(
+        "ok=0; for i in $(seq 1 {polls}); do qm guest cmd {vmid} ping >/dev/null 2>&1 && ok=1 && break; sleep {poll_s}; done; if [ \"$ok\" = 1 ]; then sleep {}; else sleep {}; fi",
+        settings.activation_settle_seconds, settings.activation_fallback_seconds
+    ));
+    cmds.push(
+        "# --- Phase 2: ACPI-Shutdown (kein Hard-Stop), Boot-Disk nach scsi umhaengen ---"
+            .to_string(),
+    );
+    cmds.push(format!(
+        "qm shutdown {vmid} --timeout {shutdown_timeout} --forceStop 0"
+    ));
+    cmds.push(format!("qm wait {vmid} --timeout {shutdown_timeout}"));
+    cmds.push(format!(
+        "qm set {vmid} --{final_dev} {} --delete {sata_dev}",
+        posix_single_quote(vol_spec)
+    ));
+    cmds.push(format!(
+        "# Dummy-Disk abhaengen; das entstehende unusedN nur loeschen, wenn es das Dummy-Volume ist (qm config {vmid})"
+    ));
+    cmds.push(format!("qm set {vmid} --delete scsi{dummy_slot}"));
+    cmds.push(format!(
+        "# qm set {vmid} --delete unusedN   # N aus 'qm config {vmid}', Volume {storage_id}:vm-{vmid}-disk-<dummy>"
+    ));
+    cmds.push(format!(
+        "qm set {vmid} --boot {}",
+        posix_single_quote(&format!("order={final_boot}"))
+    ));
+    cmds
 }
 
 #[derive(Debug, Default)]

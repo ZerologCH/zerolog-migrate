@@ -1,0 +1,39 @@
+{
+  "instance_uuid": "lab-mock-vcenter-0001",
+  "version": "8.0.3",
+  "api_version": "8.0.3.0",
+  "datacenter": "DC-Lab",
+  "clusters": [
+    {
+      "name": "Cluster-Lab",
+      "hosts": ["esx-a", "esx-b"],
+      "ha": {
+        "enabled": true,
+        "restart_priority": "medium",
+        "isolation_response": "shutdown",
+        "vm_monitoring": "vmMonitoringDisabled"
+      },
+      "drs": { "enabled": true },
+      "vm_overrides": [
+        { "vm": "dc01", "restart_priority": "high", "isolation_response": "powerOff" }
+      ],
+      "vm_groups": [
+        { "name": "sql-vms", "vms": ["sql01"] },
+        { "name": "app-vms", "vms": ["app01"] }
+      ],
+      "host_groups": [
+        { "name": "rack-a", "hosts": ["esx-a"] },
+        { "name": "rack-b", "hosts": ["esx-b"] }
+      ],
+      "rules": [
+        { "type": "anti_affinity", "name": "DC-Separation", "enabled": true, "mandatory": true, "vms": ["dc01", "dc02"] },
+        { "type": "affinity", "name": "App+SQL", "enabled": true, "mandatory": false, "vms": ["app01", "sql01"] },
+        { "type": "vm_host", "name": "SQL on Rack A", "enabled": true, "mandatory": false, "vm_group": "sql-vms", "affine_host_group": "rack-a" },
+        { "type": "vm_host", "name": "App not on Rack B", "enabled": true, "mandatory": true, "vm_group": "app-vms", "anti_affine_host_group": "rack-b" }
+      ]
+    }
+  ],
+  "dvs_portgroups": [
+    { "key": "dvportgroup-20", "name": "DPG-Prod-VLAN20" }
+  ]
+}
