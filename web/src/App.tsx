@@ -109,7 +109,18 @@ export const App: React.FC<{ forcedMode?: AppMode }> = ({ forcedMode }) => {
               ? 'Reine Browser-Ausfuehrung ueber WebAssembly (0 Upload, 0 Telemetrie)'
               : 'Lokaler Runner auf 127.0.0.1'}
           </span>
-          <span>Schema v1 | Cold-Migration MVP</span>
+          <span>
+            Open Source (<strong>MIT-Lizenz</strong>) |{' '}
+            <a
+              href="https://github.com/ZerologCH/zerolog-migrate"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="footer-github-link"
+            >
+              github.com/ZerologCH/zerolog-migrate
+            </a>{' '}
+            | Schema v1
+          </span>
         </div>
       </footer>
     </div>

@@ -154,16 +154,31 @@ export const DownloadHub: React.FC = () => {
                   <th>Quellcode und Unabhaengigkeit</th>
                   <td>
                     Oeffentliches Repository:{' '}
-                    <code>https://github.com/ZerologCH/zerolog-migrate</code>. Vollstaendig lokal
-                    ausfuehrbar ohne ZeroLog-Konto, ohne Cloud-Anbindung und ohne Telemetrie.
+                    <a
+                      href="https://github.com/ZerologCH/zerolog-migrate"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid="download-github-link"
+                    >
+                      https://github.com/ZerologCH/zerolog-migrate
+                    </a>{' '}
+                    (<strong>MIT-Lizenz</strong>). Vollstaendig lokal ausfuehrbar ohne
+                    ZeroLog-Konto, ohne Cloud-Anbindung und ohne Telemetrie.
                   </td>
                 </tr>
                 <tr>
                   <th>Lizenz und Drittanbieter</th>
                   <td>
-                    <strong>MIT-Lizenz</strong> (siehe <code>LICENSE</code> und{' '}
-                    <code>docs/security/LICENSE-AND-SBOM.md</code>). Proprietaere Pakete wie VMware
-                    VDDK oder Windows-VirtIO-ISOs werden nicht gebuendelt.
+                    <strong>MIT-Lizenz</strong> (siehe{' '}
+                    <a
+                      href="https://github.com/ZerologCH/zerolog-migrate/blob/main/LICENSE"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      LICENSE
+                    </a>{' '}
+                    und <code>docs/security/LICENSE-AND-SBOM.md</code>). Proprietaere Pakete wie
+                    VMware VDDK oder Windows-VirtIO-ISOs werden nicht gebuendelt.
                   </td>
                 </tr>
               </tbody>

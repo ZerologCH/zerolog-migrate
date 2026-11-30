@@ -9,18 +9,18 @@ ZeroLog Migrate hat keine Laufzeitabhaengigkeit auf ZeroLog-Server, keine Cloud-
 
 ## Projektstatus (Meilensteine M0 bis M5)
 
-Die folgende Uebersicht dokumentiert den aktuellen Stand ohne unbewiesene Produktionszusagen (Details siehe [STATUS.md](docs/development/STATUS.md) und [BLOCKERS.md](docs/development/BLOCKERS.md)).
+Die folgende Uebersicht dokumentiert den aktuellen Stand ohne unbewiesene Produktionszusagen. Reale isolierte Lab-Abnahmen wurden ueber die Multi-Version-Matrix **VMware ESXi 6.7 U3, 7.0 U3 & 8.0 U3 -> Proxmox VE 7.4, 8.4 & 9.3.1** (BIOS & UEFI, 1- & 2-Disk, `lvmthin`/`raw` & `dir`/`qcow2`, Ticket/CSRF & Least-Privilege API-Token inkl. `SDN.Use`, Backup/Dual-Restore, Phased-Rollback, Live-Runner-API und echter Guest-OS-Boot) sowie fuer den Multi-Stage-Docker-Build bestanden. Weitere Kombinationen (vCenter, ESXi 6.0/6.5/9.0, PVE 6.x, ZFS/Ceph/NFS, Windows/`virt-v2v`) bleiben explizit `unverified` (siehe [SUPPORT-MATRIX.md](docs/compatibility/SUPPORT-MATRIX.md) und [BLOCKERS.md](docs/development/BLOCKERS.md)).
 
 | Meilenstein | Umfang | Status | Verifikationsstand |
 |---|---|---|---|
-| M0 | Architektur, ADRs, Plan-Schema v1, Threat Model, Lab-Spike | Abgeschlossen (Lab-Spike verifiziert) | Realer ESXi-8.0-U3-zu-PVE-9.3-Spike bestanden (`B-001` geloest) |
-| M1 | `migrate-core`, `migrate-wasm`, Offline-Planer, Zero-Upload-Playwright | Abgeschlossen (lokal verifiziert) | Unit-, Contract-, Property- und Privacy-E2E-Tests gruen |
-| M2 | Lokaler Runner, VMware-SOAP/NFC-Export, `qemu-img`-Konvertierung, PVE-Import | Im isolierten Lab verifiziert (Linux) | Reale Cold-Migration ESXi 8.0 U3 -> PVE 9.3 (`lvmthin`) inkl. VirtIO-Boot bestanden; vCenter/PVE-8.x/Windows (`virt-v2v`) separat `unverified` |
-| M3 | Backup/Restore, Skip-Gate, Crash-Reconciliation, Phased Rollback, Multi-VM-DAG | Im isolierten Lab verifiziert (Linux) | Fault-Injection + realer Lab-Nachweis (Backup-Verify, Dual-Restore, Phased-Rollback, Lock, Quell-VM unveraendert); Windows-Guest (`B-004`) `unverified` |
-| M4 | MIT-Lizenz, Docker-Packaging, Runbooks, Security-Hardening, Release-Checkliste | Verifiziert (inkl. Docker-Build/Smoke) | Security-/CLI-/Live-API-Tests + Multi-Stage-`docker build` & Non-Root-Container-Smoke bestanden (`B-003` geloest) |
+| M0 | Architektur, ADRs, Plan-Schema v1, Threat Model, Live-Spikes | Abgeschlossen | Architektur + reale Multi-Version-Lab-Spikes (ESXi 6.7/7.0/8.0 -> PVE 7.4/8.4/9.3.1) verifiziert |
+| M1 | `migrate-core`, `migrate-wasm`, Offline-Planer, Zero-Upload-Playwright | Abgeschlossen | Unit-, Contract-, Property- und Privacy-E2E-Tests gruen (0 Requests beim Laden, inkl. GitHub-/MIT-Links) |
+| M2 | Lokaler Runner, VMware-SOAP/NFC (6.0–9.0), `qemu-img`, PVE-Import (6.x–9.x) | Verifiziert (isoliertes Lab) | 47/47 Rust-Tests + reale Live-Migrationen ESXi 6.7/7.0/8.0 -> PVE 7.4/8.4/9.3.1 bestanden; vCenter/PVE-6.x/ZFS/Ceph separat `unverified` |
+| M3 | Backup/Restore, Skip-Gate, Crash-Reconciliation, Phased Rollback, Multi-VM-DAG | Verifiziert (isoliertes Lab, Linux) | Fault-Injection/Fake-E2E + reale Lab-Laeufe (Backup-Verify, Dual-Restore, Phased-Rollback, Lock, Powered-on Fail-Safe); Windows/`virt-v2v` `unverified` |
+| M4 | MIT-Lizenz, Docker-Packaging, Runbooks, Security-Hardening, Release-Checkliste | Verifiziert | Security-/CLI-Tests gruen, PVE 8.1+ `SDN.Use`-Preflight, realer Multi-Stage-`docker build` + Non-Root-Smoke-Test bestanden (`B-003` geloest) |
 | M5 | Optionales VDDK/CBT (Warm-Migration) und Packer-Appliance | Nicht begonnen | Ausserhalb Cold-MVP; erfordert separate Freigabe (VDDK wird niemals gebuendelt) |
 
-**Wichtiger Hinweis:** Verifiziert ist derzeit die im isolierten Nested-Lab getestete Kombination (**VMware ESXi 8.0 U3 Direct -> Proxmox VE 9.3 / `lvmthin` / Linux VirtIO**). Alle noch nicht real getesteten Kombinationen (u. a. vCenter, ESXi 7.0, PVE 8.x, NFS/ZFS/Ceph, Windows-Guests mit `virt-v2v`) bleiben in [SUPPORT-MATRIX.md](docs/compatibility/SUPPORT-MATRIX.md) explizit als `unverified` markiert.
+**Wichtiger Hinweis:** Nur explizit als `verified (lab)` markierte Kombinationen in [SUPPORT-MATRIX.md](docs/compatibility/SUPPORT-MATRIX.md) wurden live gegen echte Hypervisoren geprueft; alle uebrigen Eintraege sind als `unverified` gekennzeichnet und erfordern vor dem Produktiveinsatz eigene Lab-Tests.
 
 ## Architektur im Ueberblick
 
@@ -103,13 +103,13 @@ Fuer Migrationen mit lokalem Staging- und Backup-Speicher sowie gehaerteten Cont
 Hinweise zum Container:
 - Im Container bindet der Dienst auf `0.0.0.0:8080`; auf dem Host darf im Standardbetrieb ausschliesslich `127.0.0.1:8080:8080` veroeffentlicht werden.
 - Der Container laeuft als Non-Root-Benutzer `migrate` (UID `10001`), ohne `--privileged` und ohne gebuendeltes VDDK.
-- Der Multi-Stage-`docker build` (`docker/Dockerfile`) sowie der Non-Root-Container-Smoke-Test (UID `10001`, `0600`-Bootstrap-Token, `/api/v1/health`, in-container `HEALTHCHECK`, Session/Capabilities-API, eingebettete Runner-UI) sind verifiziert (`B-003` in [BLOCKERS.md](docs/development/BLOCKERS.md)).
+- Der reproduzierbare Multi-Stage-Build (`docker/Dockerfile`) inkl. Non-Root-Container-Smoke-Test ist verifiziert (`B-003` geloest in [BLOCKERS.md](docs/development/BLOCKERS.md)).
 
 ## Lizenz
 
 ZeroLog Migrate steht unter der **MIT-Lizenz** (siehe [LICENSE](LICENSE)).
 
-Quellcode-Repository: `https://github.com/ZerologCH/zerolog-migrate`
+Quellcode-Repository: [https://github.com/ZerologCH/zerolog-migrate](https://github.com/ZerologCH/zerolog-migrate)
 
 Hinweise zu Drittkomponenten, SBOM-Erzeugung, VirtIO/VDDK-Grenzen und dem Schwachstellenprozess finden sich in [docs/security/LICENSE-AND-SBOM.md](docs/security/LICENSE-AND-SBOM.md).
 

@@ -72,6 +72,8 @@ enum Commands {
         #[arg(long)]
         credentials_file: PathBuf,
         #[arg(long, value_delimiter = ',')]
+        source_allowed_hosts: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
         storage_allowlist: Vec<String>,
         #[arg(long, value_delimiter = ',')]
         storage_denylist: Vec<String>,
@@ -145,6 +147,8 @@ enum Commands {
         #[arg(long)]
         backup_dir: Option<PathBuf>,
         #[arg(long, value_delimiter = ',')]
+        source_allowed_hosts: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
         storage_allowlist: Vec<String>,
         #[arg(long, value_delimiter = ',')]
         storage_denylist: Vec<String>,
@@ -152,6 +156,12 @@ enum Commands {
         source_tls_sha256: Option<String>,
         #[arg(long)]
         target_tls_sha256: Option<String>,
+        #[arg(long)]
+        target_shared_staging_local: Option<PathBuf>,
+        #[arg(long)]
+        target_shared_staging_pve: Option<String>,
+        #[arg(long)]
+        target_shared_staging_storage: Option<String>,
     },
     /// Fuehrt eine Cold-Migration gegen echte ESXi/vCenter-Quelle und Proxmox-VE-Ziel aus
     Migrate {
@@ -174,6 +184,8 @@ enum Commands {
         #[arg(long)]
         credentials_file: PathBuf,
         #[arg(long, value_delimiter = ',')]
+        source_allowed_hosts: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
         storage_allowlist: Vec<String>,
         #[arg(long, value_delimiter = ',')]
         storage_denylist: Vec<String>,
@@ -191,6 +203,12 @@ enum Commands {
         source_tls_sha256: Option<String>,
         #[arg(long)]
         target_tls_sha256: Option<String>,
+        #[arg(long)]
+        target_shared_staging_local: Option<PathBuf>,
+        #[arg(long)]
+        target_shared_staging_pve: Option<String>,
+        #[arg(long)]
+        target_shared_staging_storage: Option<String>,
         #[arg(long, default_value_t = false)]
         rollback_after_verify: bool,
     },
@@ -307,6 +325,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             target_url,
             target_node,
             credentials_file,
+            source_allowed_hosts,
             storage_allowlist,
             storage_denylist,
             output,
@@ -317,11 +336,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 LiveConnectionArgs {
                     source_url,
                     target_url,
+                    source_allowed_hosts,
                     source_tls_sha256,
                     target_tls_sha256,
                     credentials_file,
                     storage_allowlist,
                     storage_denylist,
+                    target_shared_staging: None,
                 },
                 target_node,
                 output,
@@ -443,24 +464,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             data_dir,
             staging_dir,
             backup_dir,
+            source_allowed_hosts,
             storage_allowlist,
             storage_denylist,
             source_tls_sha256,
             target_tls_sha256,
+            target_shared_staging_local,
+            target_shared_staging_pve,
+            target_shared_staging_storage,
         } => {
             if let (Some(src), Some(tgt)) = (source_url, target_url) {
                 let cred_file = credentials_file
                     .ok_or("Fuer Live Dry-Run ist --credentials-file (Modus 0600) erforderlich.")?;
                 let bdir = backup_dir.unwrap_or_else(|| data_dir.join("backups"));
+                let target_shared_staging = build_shared_staging(
+                    target_shared_staging_local,
+                    target_shared_staging_pve,
+                    target_shared_staging_storage,
+                )?;
                 live::run_live_dry_run(
                     LiveConnectionArgs {
                         source_url: src,
                         target_url: tgt,
+                        source_allowed_hosts,
                         source_tls_sha256,
                         target_tls_sha256,
                         credentials_file: cred_file,
                         storage_allowlist,
                         storage_denylist,
+                        target_shared_staging,
                     },
                     target_node,
                     target_storage,
@@ -516,6 +548,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             vm_id,
             target_vmid,
             credentials_file,
+            source_allowed_hosts,
             storage_allowlist,
             storage_denylist,
             data_dir,
@@ -525,18 +558,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             plan,
             source_tls_sha256,
             target_tls_sha256,
+            target_shared_staging_local,
+            target_shared_staging_pve,
+            target_shared_staging_storage,
             rollback_after_verify,
         } => {
             let bdir = backup_dir.unwrap_or_else(|| data_dir.join("backups"));
+            let target_shared_staging = build_shared_staging(
+                target_shared_staging_local,
+                target_shared_staging_pve,
+                target_shared_staging_storage,
+            )?;
             live::run_live_migrate(
                 LiveConnectionArgs {
                     source_url,
                     target_url,
+                    source_allowed_hosts,
                     source_tls_sha256,
                     target_tls_sha256,
                     credentials_file,
                     storage_allowlist,
                     storage_denylist,
+                    target_shared_staging,
                 },
                 mode,
                 isolated_only,
@@ -659,4 +702,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     }
     Ok(())
+}
+
+fn build_shared_staging(
+    local_dir: Option<PathBuf>,
+    pve_path: Option<String>,
+    storage_id: Option<String>,
+) -> Result<
+    Option<migrate_runner::providers::proxmox::SharedStagingConfig>,
+    Box<dyn std::error::Error>,
+> {
+    match (local_dir, pve_path) {
+        (None, None) => Ok(None),
+        (Some(local), Some(pve)) if !pve.trim().is_empty() => Ok(Some(
+            migrate_runner::providers::proxmox::SharedStagingConfig {
+                local_dir: local,
+                pve_path: pve,
+                storage_id,
+            },
+        )),
+        _ => Err(
+            "Shared-Staging erfordert sowohl --target-shared-staging-local als auch --target-shared-staging-pve."
+                .into(),
+        ),
+    }
 }

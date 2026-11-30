@@ -13,7 +13,7 @@ use migrate_runner::backup::LocalDirectoryBackupBackend;
 use migrate_runner::config::RunnerConfig;
 use migrate_runner::conversion::QemuImgConverter;
 use migrate_runner::orchestrator::{Orchestrator, ProviderBundle, RollbackOptions, VmPhase};
-use migrate_runner::providers::proxmox::{ProxmoxClient, ProxmoxConfig};
+use migrate_runner::providers::proxmox::{ProxmoxClient, ProxmoxConfig, SharedStagingConfig};
 use migrate_runner::providers::traits::SourceInventory;
 use migrate_runner::providers::vmware::{VmwareClient, VmwareConfig};
 use migrate_runner::security::{SecretVault, StoragePathGuard, StoredCredential, TlsPinPolicy};
@@ -27,17 +27,19 @@ pub const TARGET_CONN_ID: &str = "target_cli";
 pub struct LiveConnectionArgs {
     pub source_url: String,
     pub target_url: String,
+    pub source_allowed_hosts: Vec<String>,
     pub source_tls_sha256: Option<String>,
     pub target_tls_sha256: Option<String>,
     pub credentials_file: PathBuf,
     pub storage_allowlist: Vec<String>,
     pub storage_denylist: Vec<String>,
+    pub target_shared_staging: Option<SharedStagingConfig>,
 }
 
 pub fn build_tls_policy(sha256: Option<&str>) -> TlsPinPolicy {
     match sha256.map(str::trim).filter(|s| !s.is_empty()) {
         Some(fp) => TlsPinPolicy::PinnedLeafSha256 {
-            expected_sha256: TlsPinPolicy::normalize_fingerprint(fp),
+            expected_sha256: fp.to_string(),
             operator_approved: true,
             trusted_cert_pem: None,
         },
@@ -86,6 +88,8 @@ pub fn load_credentials_file(
     let mut source_pass: Option<Zeroizing<String>> = None;
     let mut target_token_id: Option<String> = None;
     let mut target_token_secret: Option<Zeroizing<String>> = None;
+    let mut target_user: Option<String> = None;
+    let mut target_pass: Option<Zeroizing<String>> = None;
 
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -105,6 +109,10 @@ pub fn load_credentials_file(
             "MIGRATE_TARGET_TOKEN_ID" | "LAB_TARGET_TOKEN_ID" => target_token_id = Some(val),
             "MIGRATE_TARGET_TOKEN_SECRET" | "LAB_TARGET_TOKEN_SECRET" => {
                 target_token_secret = Some(Zeroizing::new(val))
+            }
+            "MIGRATE_TARGET_USER" | "LAB_TARGET_USER" => target_user = Some(val),
+            "MIGRATE_TARGET_PASSWORD" | "LAB_TARGET_PASSWORD" => {
+                target_pass = Some(Zeroizing::new(val))
             }
             _ => {}
         }
@@ -130,8 +138,13 @@ pub fn load_credentials_file(
     }
 
     if require_target {
-        match (target_token_id, target_token_secret) {
-            (Some(tid), Some(sec)) if !tid.is_empty() && !sec.is_empty() => {
+        match (
+            target_token_id,
+            target_token_secret,
+            target_user,
+            target_pass,
+        ) {
+            (Some(tid), Some(sec), _, _) if !tid.is_empty() && !sec.is_empty() => {
                 vault.insert(
                     TARGET_CONN_ID,
                     StoredCredential::ProxmoxApiToken {
@@ -140,9 +153,18 @@ pub fn load_credentials_file(
                     },
                 );
             }
+            (_, _, Some(user), Some(pass)) if !user.is_empty() && !pass.is_empty() => {
+                vault.insert(
+                    TARGET_CONN_ID,
+                    StoredCredential::ProxmoxPassword {
+                        username: user,
+                        password: pass,
+                    },
+                );
+            }
             _ => {
                 return Err(
-                    "Credentials-Datei muss MIGRATE_TARGET_TOKEN_ID und MIGRATE_TARGET_TOKEN_SECRET enthalten."
+                    "Credentials-Datei muss entweder (MIGRATE_TARGET_TOKEN_ID + MIGRATE_TARGET_TOKEN_SECRET) oder (MIGRATE_TARGET_USER + MIGRATE_TARGET_PASSWORD) enthalten."
                         .into(),
                 );
             }
@@ -154,6 +176,7 @@ pub fn load_credentials_file(
 
 pub fn build_vmware_client(
     source_url: &str,
+    allowed_hosts: &[String],
     source_tls_sha256: Option<&str>,
     vault: Arc<SecretVault>,
 ) -> Result<Arc<VmwareClient>, Box<dyn std::error::Error>> {
@@ -162,7 +185,7 @@ pub fn build_vmware_client(
             connection_id: SOURCE_CONN_ID.to_string(),
             endpoint: source_url.to_string(),
             provider_type: SourceProviderType::VmwareEsxi,
-            allowed_hosts: Vec::new(),
+            allowed_hosts: allowed_hosts.to_vec(),
             tls_policy: build_tls_policy(source_tls_sha256),
             allow_local_http: false,
             timeout_seconds: 60,
@@ -180,6 +203,7 @@ pub fn build_live_bundle(
 ) -> Result<Arc<ProviderBundle>, Box<dyn std::error::Error>> {
     let vmw = build_vmware_client(
         &conn.source_url,
+        &conn.source_allowed_hosts,
         conn.source_tls_sha256.as_deref(),
         vault.clone(),
     )?;
@@ -199,6 +223,7 @@ pub fn build_live_bundle(
             timeout_seconds: 120,
             task_poll_interval_ms: 500,
             task_max_polls: 1200,
+            shared_staging: conn.target_shared_staging.clone(),
         },
         vault,
     )?);
@@ -711,7 +736,7 @@ pub async fn run_inspect_source_vm(
     output: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let vault = load_credentials_file(&credentials_file, false)?;
-    let vmw = build_vmware_client(&source_url, source_tls_sha256.as_deref(), vault)?;
+    let vmw = build_vmware_client(&source_url, &[], source_tls_sha256.as_deref(), vault)?;
     vmw.connect().await?;
     let vm = vmw.inspect_vm(&vm_id).await?;
     let power_state = vmw.power_state(&vm.stable_id).await?;

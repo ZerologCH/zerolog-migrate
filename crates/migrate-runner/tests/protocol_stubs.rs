@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -277,9 +277,25 @@ async fn vmware_protocol_stub_soap_nfc_export_license_and_ssrf_redirect_protecti
     assert_eq!(received, b"KDMV-SYNTHETIC-STREAM-PAYLOAD-0123456789");
 
     client.heartbeat(&lease, 50).await.unwrap();
+    client.heartbeat(&lease, 1).await.unwrap();
+    client.heartbeat(&lease, 100).await.unwrap();
     client.finish(&lease).await.unwrap();
-    assert_eq!(stub_state.lock().unwrap().heartbeats.len(), 1);
-    assert_eq!(stub_state.lock().unwrap().completed_leases.len(), 1);
+    {
+        let st = stub_state.lock().unwrap();
+        assert_eq!(st.heartbeats.len(), 3);
+        assert!(st.heartbeats[0].contains("<percent>50</percent>"));
+        assert!(
+            st.heartbeats[1].contains("<percent>50</percent>"),
+            "Progress darf bei Multi-Disk nicht rueckwaerts springen: {}",
+            st.heartbeats[1]
+        );
+        assert!(
+            st.heartbeats[2].contains("<percent>99</percent>"),
+            "Progress waehrend aktiver Lease auf <=99 begrenzt: {}",
+            st.heartbeats[2]
+        );
+        assert_eq!(st.completed_leases.len(), 1);
+    }
 
     // 4. Cross-Host 302 Redirect auf Metadata-IP wird vom SSRF-Schutz blockiert!
     stub_state.lock().unwrap().redirect_disk_to_metadata = true;
@@ -395,7 +411,8 @@ async fn pve_get_handler(
                     "VM.Allocate": 1,
                     "Datastore.AllocateSpace": 1,
                     "Sys.Audit": 1,
-                    "VM.PowerMgmt": 1
+                    "VM.PowerMgmt": 1,
+                    "SDN.Use": 1
                 }
             }
         }))
@@ -532,6 +549,7 @@ async fn proxmox_protocol_stub_auth_query_params_storage_guard_and_vmid_protecti
             timeout_seconds: 15,
             task_poll_interval_ms: 10,
             task_max_polls: 10,
+            shared_staging: None,
         },
         vault,
     )
@@ -579,6 +597,8 @@ async fn proxmox_protocol_stub_auth_query_params_storage_guard_and_vmid_protecti
             os_type: "l26".to_string(),
             bios: "ovmf".to_string(),
             efi_storage: Some("local-zfs".to_string()),
+            secure_boot: false,
+            tpm_storage: None,
             nics: Vec::new(),
         })
         .await
@@ -602,6 +622,8 @@ async fn proxmox_protocol_stub_auth_query_params_storage_guard_and_vmid_protecti
             os_type: "l26".to_string(),
             bios: "ovmf".to_string(),
             efi_storage: Some("forbidden-storage".to_string()),
+            secure_boot: false,
+            tpm_storage: None,
             nics: Vec::new(),
         })
         .await
@@ -625,6 +647,8 @@ async fn proxmox_protocol_stub_auth_query_params_storage_guard_and_vmid_protecti
             os_type: "l26".to_string(),
             bios: "ovmf".to_string(),
             efi_storage: Some("local-zfs".to_string()),
+            secure_boot: false,
+            tpm_storage: None,
             nics: vec![TargetNicSpec {
                 index: 0,
                 model: TargetNicModel::Virtio,
@@ -647,4 +671,650 @@ async fn proxmox_protocol_stub_auth_query_params_storage_guard_and_vmid_protecti
     assert!(boot_upid.contains("qmpower"));
     let stop_upid = client.stop("pve-01", 205).await.unwrap();
     assert!(stop_upid.contains("qmpower"));
+}
+
+// ============================================================================
+// Multi-Version Tests: Proxmox VE 6.1/6.2 (Ticket/CSRF, Legacy Parameters, Shared Staging)
+//                      & Proxmox VE 7.4 (Ticket/CSRF, kvm64, content=iso Staging + Cleanup)
+// ============================================================================
+
+async fn spawn_stub_server(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), handle)
+}
+
+#[tokio::test]
+async fn proxmox_v6_legacy_ticket_auth_params_and_shared_staging() {
+    use migrate_core::models::{DiskFormat, TargetDiskBus};
+    use migrate_runner::providers::proxmox::SharedStagingConfig;
+    use migrate_runner::providers::traits::{AttachDiskSpec, ImportDiskSpec};
+
+    #[derive(Default)]
+    struct Pve6State {
+        ticket_calls: usize,
+        last_create_body: String,
+        last_attach_body: String,
+        saw_csrf_on_write: bool,
+    }
+
+    let st = Arc::new(Mutex::new(Pve6State::default()));
+    let app = Router::new()
+        .route(
+            "/api2/json/access/ticket",
+            post({
+                let st = st.clone();
+                move || {
+                    let st = st.clone();
+                    async move {
+                        st.lock().unwrap().ticket_calls += 1;
+                        Json(serde_json::json!({
+                            "data": {
+                                "ticket": "PVE:root@pam:61000000::stub",
+                                "CSRFPreventionToken": "CSRF-PVE6-TOKEN"
+                            }
+                        }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api2/json/version",
+            get(|| async {
+                Json(serde_json::json!({ "data": { "version": "6.1-8", "release": "6.1" } }))
+            }),
+        )
+        .route(
+            "/api2/json/access/permissions",
+            get(|| async { (StatusCode::NOT_FOUND, "not implemented in PVE 6.1") }),
+        )
+        .route(
+            "/api2/json/nodes",
+            get(|| async {
+                Json(serde_json::json!({
+                    "data": [{"node": "pve6", "status": "online", "maxcpu": 8, "maxmem": 16_000_000_000u64, "mem": 2_000_000_000u64}]
+                }))
+            }),
+        )
+        .route(
+            "/api2/json/storage",
+            get(|| async {
+                Json(serde_json::json!({
+                    "data": [{"storage": "nfs-share", "type": "nfs", "shared": 1, "content": "images,iso", "path": "/mnt/pve/nfs-share"}]
+                }))
+            }),
+        )
+        .route(
+            "/api2/json/cluster/resources",
+            get(|| async { Json(serde_json::json!({ "data": [] })) }),
+        )
+        .route(
+            "/api2/json/nodes/pve6/qemu",
+            post({
+                let st = st.clone();
+                move |headers: HeaderMap, body: String| {
+                    let st = st.clone();
+                    async move {
+                        let cookie_ok = headers
+                            .get("cookie")
+                            .and_then(|v| v.to_str().ok())
+                            .map(|c| c.contains("PVEAuthCookie=PVE:root@pam:61000000::stub"))
+                            .unwrap_or(false);
+                        let csrf_ok = headers
+                            .get("csrfpreventiontoken")
+                            .and_then(|v| v.to_str().ok())
+                            == Some("CSRF-PVE6-TOKEN");
+                        if !cookie_ok || !csrf_ok {
+                            return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"data": null})));
+                        }
+                        let mut g = st.lock().unwrap();
+                        g.saw_csrf_on_write = true;
+                        g.last_create_body = body;
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({ "data": "UPID:pve6:sync:qmcreate:301" })),
+                        )
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api2/json/nodes/pve6/qemu/301/config",
+            axum::routing::put({
+                let st = st.clone();
+                move |headers: HeaderMap, body: String| {
+                    let st = st.clone();
+                    async move {
+                        let csrf_ok = headers
+                            .get("csrfpreventiontoken")
+                            .and_then(|v| v.to_str().ok())
+                            == Some("CSRF-PVE6-TOKEN");
+                        if !csrf_ok {
+                            return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"data": null})));
+                        }
+                        st.lock().unwrap().last_attach_body = body;
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({ "data": "UPID:pve6:sync:attach:301" })),
+                        )
+                    }
+                }
+            }),
+        );
+
+    let (base_url, _handle) = spawn_stub_server(app).await;
+    let vault = Arc::new(SecretVault::new());
+    vault.insert(
+        "pve6-stub",
+        StoredCredential::ProxmoxPassword {
+            username: "root@pam".to_string(),
+            password: Zeroizing::new("secret-pve6-pw".to_string()),
+        },
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let shared_dir = tmp.path().join("nfs-share");
+    let src_disk = tmp.path().join("disk0.qcow2");
+    std::fs::write(&src_disk, b"QFI\xfbDUMMY-QCOW2-PVE6").unwrap();
+
+    let client = ProxmoxClient::new(
+        ProxmoxConfig {
+            connection_id: "pve6-stub".to_string(),
+            endpoint: base_url,
+            allowed_hosts: vec!["127.0.0.1".to_string()],
+            tls_policy: TlsPinPolicy::default(),
+            storage_guard: StoragePathGuard::new(vec!["nfs-share".to_string()], Vec::new()),
+            allow_local_http: true,
+            timeout_seconds: 15,
+            task_poll_interval_ms: 10,
+            task_max_polls: 10,
+            shared_staging: Some(SharedStagingConfig {
+                local_dir: shared_dir.clone(),
+                pve_path: "/mnt/pve/nfs-share".to_string(),
+                storage_id: Some("nfs-share".to_string()),
+            }),
+        },
+        vault,
+    )
+    .unwrap();
+
+    // PVE 6.1: permissions() faellt sauber auf /nodes zurueck statt an 404 zu scheitern
+    let perms = client.permissions().await.unwrap();
+    assert!(perms.can_allocate_vm);
+    assert_eq!(st.lock().unwrap().ticket_calls, 1);
+
+    // create_stopped_vm passt CPU (kvm64), OS (win10), EFI (size=128K), kein tags, kein tpmstate0 an!
+    client
+        .create_stopped_vm(&CreateVmSpec {
+            job_id: "job_pve6".to_string(),
+            vm_stable_id: "vm-win".to_string(),
+            node: "pve6".to_string(),
+            vmid: 301,
+            name: "vm-win".to_string(),
+            sockets: 1,
+            cores: 2,
+            memory_mb: 2048,
+            cpu_model: "x86-64-v2-AES".to_string(),
+            machine_type: "q35".to_string(),
+            os_type: "win11".to_string(),
+            bios: "ovmf".to_string(),
+            efi_storage: Some("nfs-share".to_string()),
+            secure_boot: true,
+            tpm_storage: Some("nfs-share".to_string()),
+            nics: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+    {
+        let g = st.lock().unwrap();
+        assert!(g.saw_csrf_on_write);
+        assert!(
+            g.last_create_body.contains("cpu=kvm64"),
+            "{}",
+            g.last_create_body
+        );
+        assert!(
+            g.last_create_body.contains("ostype=win10"),
+            "{}",
+            g.last_create_body
+        );
+        assert!(
+            g.last_create_body.contains("size%3D128K"),
+            "{}",
+            g.last_create_body
+        );
+        assert!(
+            !g.last_create_body.contains("tags="),
+            "{}",
+            g.last_create_body
+        );
+        assert!(
+            !g.last_create_body.contains("tpmstate0="),
+            "{}",
+            g.last_create_body
+        );
+    }
+
+    // Tier 2 PVE 6.x Direktablage + Legacy Boot (`boot=c&bootdisk=scsi0`)
+    let imported = client
+        .import_disk(&ImportDiskSpec {
+            node: "pve6".to_string(),
+            vmid: 301,
+            device_key: "scsi0:0".to_string(),
+            source_file: src_disk,
+            target_storage_id: "nfs-share".to_string(),
+            target_mount_path: Some(shared_dir.clone()),
+            format: DiskFormat::Qcow2,
+            expected_sha256: "00".repeat(32),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        imported.volume_id,
+        "nfs-share:301/vm-301-disk-scsi0-0.qcow2"
+    );
+    assert!(shared_dir
+        .join("images/301/vm-301-disk-scsi0-0.qcow2")
+        .is_file());
+
+    client
+        .attach_disk(&AttachDiskSpec {
+            node: "pve6".to_string(),
+            vmid: 301,
+            bus: TargetDiskBus::Scsi,
+            slot: 0,
+            volume_id: imported.volume_id,
+            bootable: true,
+        })
+        .await
+        .unwrap();
+    let attach_body = st.lock().unwrap().last_attach_body.clone();
+    assert!(attach_body.contains("boot=c"), "{attach_body}");
+    assert!(attach_body.contains("bootdisk=scsi0"), "{attach_body}");
+}
+
+#[tokio::test]
+async fn proxmox_v74_iso_staging_import_and_cleanup() {
+    use migrate_core::models::{DiskFormat, TargetDiskBus};
+    use migrate_runner::providers::traits::{AttachDiskSpec, ImportDiskSpec};
+
+    #[derive(Default)]
+    struct Pve7State {
+        uploaded_iso: bool,
+        attach_import_from: String,
+        deleted_volid: String,
+        last_create_body: String,
+    }
+
+    let st = Arc::new(Mutex::new(Pve7State::default()));
+    let app = Router::new()
+        .route(
+            "/api2/json/access/ticket",
+            post(|| async {
+                Json(serde_json::json!({
+                    "data": { "ticket": "PVE:root@pam:74000000::stub", "CSRFPreventionToken": "CSRF-PVE74" }
+                }))
+            }),
+        )
+        .route(
+            "/api2/json/version",
+            get(|| async {
+                Json(serde_json::json!({ "data": { "version": "7.4-17", "release": "7.4" } }))
+            }),
+        )
+        .route(
+            "/api2/json/storage",
+            get(|| async {
+                Json(serde_json::json!({
+                    "data": [
+                        {"storage": "local", "type": "dir", "shared": 0, "content": "iso,vztmpl,backup", "path": "/var/lib/vz"},
+                        {"storage": "local-lvm", "type": "lvmthin", "shared": 0, "content": "images,rootdir"}
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/api2/json/cluster/resources",
+            get(|| async { Json(serde_json::json!({ "data": [] })) }),
+        )
+        .route(
+            "/api2/json/nodes/pve74/qemu",
+            post({
+                let st = st.clone();
+                move |body: String| {
+                    let st = st.clone();
+                    async move {
+                        st.lock().unwrap().last_create_body = body;
+                        Json(serde_json::json!({ "data": "UPID:pve74:sync:qmcreate:701" }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api2/json/nodes/pve74/storage/local/upload",
+            post({
+                let st = st.clone();
+                move |_body: axum::body::Bytes| {
+                    let st = st.clone();
+                    async move {
+                        st.lock().unwrap().uploaded_iso = true;
+                        Json(serde_json::json!({ "data": "UPID:pve74:sync:upload:iso" }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api2/json/nodes/pve74/qemu/701/config",
+            post({
+                let st = st.clone();
+                move |body: String| {
+                    let st = st.clone();
+                    async move {
+                        st.lock().unwrap().attach_import_from = body;
+                        Json(serde_json::json!({ "data": "UPID:pve74:sync:import:701" }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api2/json/nodes/pve74/storage/local/content/{volid}",
+            axum::routing::delete({
+                let st = st.clone();
+                move |Path(volid): Path<String>| {
+                    let st = st.clone();
+                    async move {
+                        st.lock().unwrap().deleted_volid = volid;
+                        Json(serde_json::json!({ "data": null }))
+                    }
+                }
+            }),
+        );
+
+    let (base_url, _handle) = spawn_stub_server(app).await;
+    let vault = Arc::new(SecretVault::new());
+    vault.insert(
+        "pve74-stub",
+        StoredCredential::ProxmoxPassword {
+            username: "root@pam".to_string(),
+            password: Zeroizing::new("secret-pve74".to_string()),
+        },
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let src_disk = tmp.path().join("disk0.raw");
+    std::fs::write(&src_disk, vec![0u8; 4096]).unwrap();
+
+    let client = ProxmoxClient::new(
+        ProxmoxConfig {
+            connection_id: "pve74-stub".to_string(),
+            endpoint: base_url,
+            allowed_hosts: vec!["127.0.0.1".to_string()],
+            tls_policy: TlsPinPolicy::default(),
+            storage_guard: StoragePathGuard::new(vec!["local-lvm".to_string()], Vec::new()),
+            allow_local_http: true,
+            timeout_seconds: 15,
+            task_poll_interval_ms: 10,
+            task_max_polls: 10,
+            shared_staging: None,
+        },
+        vault,
+    )
+    .unwrap();
+
+    client
+        .create_stopped_vm(&CreateVmSpec {
+            job_id: "job_pve74".to_string(),
+            vm_stable_id: "vm-74".to_string(),
+            node: "pve74".to_string(),
+            vmid: 701,
+            name: "vm-74".to_string(),
+            sockets: 1,
+            cores: 2,
+            memory_mb: 1024,
+            cpu_model: "x86-64-v2-AES".to_string(),
+            machine_type: "q35".to_string(),
+            os_type: "win11".to_string(),
+            bios: "ovmf".to_string(),
+            efi_storage: Some("local-lvm".to_string()),
+            secure_boot: true,
+            tpm_storage: Some("local-lvm".to_string()),
+            nics: Vec::new(),
+        })
+        .await
+        .unwrap();
+    {
+        let body = st.lock().unwrap().last_create_body.clone();
+        assert!(body.contains("cpu=kvm64"), "{body}");
+        assert!(body.contains("ostype=win11"), "{body}");
+        assert!(body.contains("tpmstate0="), "{body}");
+        assert!(body.contains("pre-enrolled-keys%3D1"), "{body}");
+    }
+
+    let imported = client
+        .import_disk(&ImportDiskSpec {
+            node: "pve74".to_string(),
+            vmid: 701,
+            device_key: "scsi0:0".to_string(),
+            source_file: src_disk,
+            target_storage_id: "local-lvm".to_string(),
+            target_mount_path: None,
+            format: DiskFormat::Raw,
+            expected_sha256: "00".repeat(32),
+        })
+        .await
+        .unwrap();
+    assert!(st.lock().unwrap().uploaded_iso);
+    assert!(
+        imported
+            .volume_id
+            .contains("import-from=/var/lib/vz/template/iso/zerolog-mig-vm701-scsi0-0.img"),
+        "{}",
+        imported.volume_id
+    );
+
+    client
+        .attach_disk(&AttachDiskSpec {
+            node: "pve74".to_string(),
+            vmid: 701,
+            bus: TargetDiskBus::Scsi,
+            slot: 0,
+            volume_id: imported.volume_id,
+            bootable: true,
+        })
+        .await
+        .unwrap();
+
+    let g = st.lock().unwrap();
+    assert!(g.attach_import_from.contains("boot=order%3Dscsi0"));
+    assert!(
+        g.deleted_volid.contains("zerolog-mig-vm701-scsi0-0.img"),
+        "temp ISO staging file must be deleted after import: {}",
+        g.deleted_volid
+    );
+}
+
+#[tokio::test]
+async fn vmware_vcenter_dvs_controllers_templates_and_dynamic_soap_action() {
+    use migrate_core::models::DiskControllerType;
+
+    #[derive(Default)]
+    struct VcState {
+        soap_actions: Vec<String>,
+    }
+
+    let st = Arc::new(Mutex::new(VcState::default()));
+    let app = Router::new().route(
+        "/sdk",
+        post({
+            let st = st.clone();
+            move |headers: HeaderMap, body: String| {
+                let st = st.clone();
+                async move {
+                    let action = headers
+                        .get("soapaction")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_string();
+                    st.lock().unwrap().soap_actions.push(action);
+
+                    if body.contains("<RetrieveServiceContent") {
+                        return (
+                            StatusCode::OK,
+                            HeaderMap::new(),
+                            r#"<soapenv:Envelope><soapenv:Body><RetrieveServiceContentResponse><returnval>
+<rootFolder>group-d1</rootFolder>
+<propertyCollector>propertyCollector</propertyCollector>
+<viewManager>ViewManager</viewManager>
+<sessionManager>SessionManager</sessionManager>
+<about>
+  <fullName>VMware vCenter Server 8.0.3 build-24022515</fullName>
+  <version>8.0.3</version>
+  <build>24022515</build>
+  <apiVersion>8.0.3.0</apiVersion>
+  <apiType>VirtualCenter</apiType>
+  <instanceUuid>vc-prod-uuid-803</instanceUuid>
+</about>
+</returnval></RetrieveServiceContentResponse></soapenv:Body></soapenv:Envelope>"#
+                                .to_string(),
+                        );
+                    }
+                    if body.contains("<Login ") {
+                        let mut h = HeaderMap::new();
+                        h.insert(
+                            "set-cookie",
+                            HeaderValue::from_static("vmware_soap_session=\"vc-sess-1\"; Path=/"),
+                        );
+                        return (
+                            StatusCode::OK,
+                            h,
+                            r#"<soapenv:Envelope><soapenv:Body><LoginResponse><returnval><key>s</key></returnval></LoginResponse></soapenv:Body></soapenv:Envelope>"#
+                                .to_string(),
+                        );
+                    }
+                    if body.contains("<CreateContainerView") && body.contains("DistributedVirtualPortgroup") {
+                        return (
+                            StatusCode::OK,
+                            HeaderMap::new(),
+                            r#"<soapenv:Envelope><soapenv:Body><CreateContainerViewResponse><returnval>dvpg-view-1</returnval></CreateContainerViewResponse></soapenv:Body></soapenv:Envelope>"#
+                                .to_string(),
+                        );
+                    }
+                    if body.contains("<CreateContainerView") {
+                        return (
+                            StatusCode::OK,
+                            HeaderMap::new(),
+                            r#"<soapenv:Envelope><soapenv:Body><CreateContainerViewResponse><returnval>vm-view-1</returnval></CreateContainerViewResponse></soapenv:Body></soapenv:Envelope>"#
+                                .to_string(),
+                        );
+                    }
+                    if body.contains("dvpg-view-1") && body.contains("<RetrievePropertiesEx") {
+                        return (
+                            StatusCode::OK,
+                            HeaderMap::new(),
+                            r#"<soapenv:Envelope><soapenv:Body><RetrievePropertiesExResponse><returnval>
+<objects><obj type="DistributedVirtualPortgroup">dvportgroup-42</obj>
+  <propSet><name>key</name><val>dvportgroup-42</val></propSet>
+  <propSet><name>name</name><val>DVS-Prod-VLAN20</val></propSet>
+</objects>
+</returnval></RetrievePropertiesExResponse></soapenv:Body></soapenv:Envelope>"#
+                                .to_string(),
+                        );
+                    }
+                    if body.contains("<RetrievePropertiesEx") {
+                        return (
+                            StatusCode::OK,
+                            HeaderMap::new(),
+                            r#"<soapenv:Envelope><soapenv:Body><RetrievePropertiesExResponse><returnval>
+<objects><obj type="VirtualMachine">vm-10</obj>
+  <propSet><name>name</name><val>app-dvs-01</val></propSet>
+  <propSet><name>config.template</name><val>false</val></propSet>
+  <propSet><name>runtime.powerState</name><val>poweredOff</val></propSet>
+  <propSet><name>config.firmware</name><val>efi</val></propSet>
+  <propSet><name>config.bootOptions.efiSecureBootEnabled</name><val>true</val></propSet>
+  <propSet><name>config.guestId</name><val>other5xLinux64Guest</val></propSet>
+  <propSet><name>config.hardware.memoryMB</name><val>4096</val></propSet>
+  <propSet><name>config.hardware.numCPU</name><val>4</val></propSet>
+  <propSet><name>config.hardware.device</name><val>
+    <VirtualDevice xsi:type="ParaVirtualSCSIController"><key>1000</key><busNumber>0</busNumber></VirtualDevice>
+    <VirtualDevice xsi:type="VirtualNVMEController"><key>31000</key><busNumber>1</busNumber></VirtualDevice>
+    <VirtualDevice xsi:type="VirtualDisk"><key>2000</key><controllerKey>1000</controllerKey><unitNumber>0</unitNumber><capacityInBytes>10737418240</capacityInBytes><backing xsi:type="VirtualDiskFlatVer2BackingInfo"><fileName>[vsanDatastore] app/disk0.vmdk</fileName><thinProvisioned>true</thinProvisioned></backing></VirtualDevice>
+    <VirtualDevice xsi:type="VirtualDisk"><key>2001</key><controllerKey>31000</controllerKey><unitNumber>0</unitNumber><capacityInBytes>5368709120</capacityInBytes><backing xsi:type="VirtualDiskFlatVer2BackingInfo"><fileName>[vsanDatastore] app/disk1.vmdk</fileName></backing></VirtualDevice>
+    <VirtualDevice xsi:type="VirtualVmxnet3"><key>4000</key><macAddress>00:50:56:11:22:33</macAddress><backing xsi:type="VirtualEthernetCardDistributedVirtualPortBackingInfo"><port><portgroupKey>dvportgroup-42</portgroupKey></port></backing><connectable><connected>true</connected></connectable></VirtualDevice>
+    <VirtualDevice xsi:type="VirtualTPM"><key>12000</key></VirtualDevice>
+  </val></propSet>
+</objects>
+<objects><obj type="VirtualMachine">vm-99-tpl</obj>
+  <propSet><name>name</name><val>ubuntu-template</val></propSet>
+  <propSet><name>config.template</name><val>true</val></propSet>
+  <propSet><name>runtime.powerState</name><val>poweredOff</val></propSet>
+</objects>
+</returnval></RetrievePropertiesExResponse></soapenv:Body></soapenv:Envelope>"#
+                                .to_string(),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        HeaderMap::new(),
+                        r#"<soapenv:Envelope><soapenv:Body><DestroyViewResponse/></soapenv:Body></soapenv:Envelope>"#
+                            .to_string(),
+                    )
+                }
+            }
+        }),
+    );
+
+    let (base_url, _handle) = spawn_stub_server(app).await;
+    let vault = Arc::new(SecretVault::new());
+    vault.insert(
+        "vc-stub",
+        StoredCredential::VmwareBasic {
+            username: "administrator@vsphere.local".to_string(),
+            password: Zeroizing::new("secret".to_string()),
+        },
+    );
+
+    let client = VmwareClient::new(
+        VmwareConfig {
+            connection_id: "vc-stub".to_string(),
+            endpoint: base_url,
+            provider_type: SourceProviderType::VmwareEsxi,
+            allowed_hosts: vec!["127.0.0.1".to_string()],
+            tls_policy: TlsPinPolicy::default(),
+            allow_local_http: true,
+            timeout_seconds: 15,
+        },
+        vault,
+    )
+    .unwrap();
+
+    client.connect().await.unwrap();
+    let caps = client.capabilities().await.unwrap();
+    assert_eq!(caps.provider_type, SourceProviderType::VmwareVcenter);
+    assert_eq!(caps.version.as_deref(), Some("8.0.3"));
+
+    let vms = client.inventory().await.unwrap();
+    // Template `vm-99-tpl` wurde sauber uebersprungen!
+    assert_eq!(vms.len(), 1);
+    let vm = &vms[0];
+    assert_eq!(vm.name, "app-dvs-01");
+    assert_eq!(vm.secure_boot, Some(true));
+    assert_eq!(vm.tpm_present, Some(true));
+    assert_eq!(
+        vm.guest_os_family,
+        migrate_core::models::GuestOsFamily::Linux
+    );
+    assert_eq!(vm.disks.len(), 2);
+    assert_eq!(vm.disks[0].controller_type, DiskControllerType::ScsiPvscsi);
+    assert_eq!(vm.disks[1].controller_type, DiskControllerType::Nvme);
+    assert_eq!(vm.nics.len(), 1);
+    assert_eq!(vm.nics[0].network_id.as_deref(), Some("dvportgroup-42"));
+    assert_eq!(vm.nics[0].network_name.as_deref(), Some("DVS-Prod-VLAN20"));
+
+    let actions = st.lock().unwrap().soap_actions.clone();
+    assert_eq!(actions[0], "\"urn:vim25/4.1\"");
+    assert!(actions.iter().skip(1).all(|a| a == "\"urn:vim25/8.0.3.0\""));
 }

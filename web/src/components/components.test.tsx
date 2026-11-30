@@ -100,11 +100,60 @@ describe('UI components and safety invariants', () => {
     expect(screen.getByText(/Hinweis zu Thin-Provisioning/i)).toBeInTheDocument();
   });
 
-  it('renders honest Docker command in DownloadHub without fake release URLs', () => {
-    render(<DownloadHub />);
+  it('renders honest Docker command and clickable GitHub + MIT-Lizenz links in DownloadHub, AppHeader, and App footer', async () => {
+    const { AppHeader } = await import('./AppHeader');
+    const { App } = await import('../App');
+
+    const { unmount } = render(<DownloadHub />);
     expect(screen.getByTestId('docker-run-command')).toHaveTextContent(
       'docker run --rm -p 127.0.0.1:8080:8080 -v migrate-data:/data zerolog/migrate-runner:<version>',
     );
+    const dlLink = screen.getByTestId('download-github-link');
+    expect(dlLink).toHaveAttribute('href', 'https://github.com/ZerologCH/zerolog-migrate');
+    expect(dlLink).toHaveAttribute('target', '_blank');
+    expect(dlLink).toHaveAttribute('rel', 'noopener noreferrer');
+    unmount();
+
+    const { unmount: unmountHeader } = render(
+      <AppHeader
+        mode="offline"
+        activeView="planner"
+        navItems={[{ id: 'planner', label: 'Planer' }]}
+        onSelectView={vi.fn()}
+        theme="light"
+        onToggleTheme={vi.fn()}
+      />,
+    );
+    const headerLink = screen.getByTestId('header-github-link');
+    expect(headerLink).toHaveAttribute('href', 'https://github.com/ZerologCH/zerolog-migrate');
+    expect(headerLink).toHaveAttribute('target', '_blank');
+    expect(headerLink).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(headerLink).toHaveTextContent(/MIT/i);
+    unmountHeader();
+
+    const origWorker = globalThis.Worker;
+    class StubWorker {
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: ((ev: ErrorEvent) => void) | null = null;
+      postMessage() {}
+      terminate() {}
+      addEventListener() {}
+      removeEventListener() {}
+      dispatchEvent() {
+        return false;
+      }
+    }
+    vi.stubGlobal('Worker', StubWorker);
+    try {
+      render(<App />);
+      const footerLink = screen.getByTestId('footer-github-link');
+      expect(footerLink).toHaveAttribute('href', 'https://github.com/ZerologCH/zerolog-migrate');
+      expect(footerLink).toHaveAttribute('target', '_blank');
+      expect(footerLink).toHaveAttribute('rel', 'noopener noreferrer');
+      expect(screen.getByRole('contentinfo')).toHaveTextContent(/MIT-Lizenz/i);
+    } finally {
+      vi.stubGlobal('Worker', origWorker);
+    }
   });
 
   it('clamps progress below 100% before COMPLETED and blocks post-cutover automatic rollback', () => {

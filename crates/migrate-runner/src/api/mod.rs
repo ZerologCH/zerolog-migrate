@@ -408,15 +408,7 @@ async fn save_connection_handler(
     app.state.save_connection(&rec)?;
 
     // Zugangsdaten AUSSCHLIESSLICH im RAM-Vault speichern, niemals in SQLite!
-    if let (Some(user), Some(pass)) = (req.username, req.password) {
-        app.vault.insert(
-            conn_id.clone(),
-            StoredCredential::VmwareBasic {
-                username: user,
-                password: Zeroizing::new(pass),
-            },
-        );
-    } else if let (Some(tid), Some(sec)) = (req.api_token_id, req.api_token_secret) {
+    if let (Some(tid), Some(sec)) = (req.api_token_id, req.api_token_secret) {
         app.vault.insert(
             conn_id.clone(),
             StoredCredential::ProxmoxApiToken {
@@ -424,6 +416,21 @@ async fn save_connection_handler(
                 token_secret: Zeroizing::new(sec),
             },
         );
+    } else if let (Some(user), Some(pass)) = (req.username, req.password) {
+        let is_target = req.kind.to_ascii_lowercase().contains("target")
+            || req.kind.to_ascii_lowercase().contains("proxmox");
+        let cred = if is_target {
+            StoredCredential::ProxmoxPassword {
+                username: user,
+                password: Zeroizing::new(pass),
+            }
+        } else {
+            StoredCredential::VmwareBasic {
+                username: user,
+                password: Zeroizing::new(pass),
+            }
+        };
+        app.vault.insert(conn_id.clone(), cred);
     }
 
     let _ = app.state.append_audit(
@@ -449,14 +456,20 @@ struct SourceConnInput {
     endpoint: String,
     username: String,
     password: String,
+    #[serde(default)]
+    allowed_hosts: Vec<String>,
     tls_fingerprint_sha256: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct TargetConnInput {
     endpoint: String,
+    #[serde(default)]
     api_token_id: String,
+    #[serde(default)]
     api_token_secret: String,
+    username: Option<String>,
+    password: Option<String>,
     tls_fingerprint_sha256: Option<String>,
 }
 
@@ -474,13 +487,24 @@ async fn test_connections_handler(
             password: Zeroizing::new(req.source.password.clone()),
         },
     );
-    app.vault.insert(
-        "target_default",
-        StoredCredential::ProxmoxApiToken {
-            token_id: req.target.api_token_id.clone(),
-            token_secret: Zeroizing::new(req.target.api_token_secret.clone()),
-        },
-    );
+    if !req.target.api_token_id.trim().is_empty() && !req.target.api_token_secret.trim().is_empty()
+    {
+        app.vault.insert(
+            "target_default",
+            StoredCredential::ProxmoxApiToken {
+                token_id: req.target.api_token_id.clone(),
+                token_secret: Zeroizing::new(req.target.api_token_secret.clone()),
+            },
+        );
+    } else if let (Some(user), Some(pass)) = (&req.target.username, &req.target.password) {
+        app.vault.insert(
+            "target_default",
+            StoredCredential::ProxmoxPassword {
+                username: user.clone(),
+                password: Zeroizing::new(pass.clone()),
+            },
+        );
+    }
 
     if let Ok(bundle) = app.get_providers() {
         let src_ok = bundle.source_inventory.connect().await.is_ok();
@@ -530,7 +554,7 @@ async fn test_connections_handler(
 
     let src_tls = match req.source.tls_fingerprint_sha256.as_deref() {
         Some(fp) if !fp.trim().is_empty() => TlsPinPolicy::PinnedLeafSha256 {
-            expected_sha256: TlsPinPolicy::normalize_fingerprint(fp),
+            expected_sha256: fp.trim().to_string(),
             operator_approved: true,
             trusted_cert_pem: None,
         },
@@ -538,7 +562,7 @@ async fn test_connections_handler(
     };
     let tgt_tls = match req.target.tls_fingerprint_sha256.as_deref() {
         Some(fp) if !fp.trim().is_empty() => TlsPinPolicy::PinnedLeafSha256 {
-            expected_sha256: TlsPinPolicy::normalize_fingerprint(fp),
+            expected_sha256: fp.trim().to_string(),
             operator_approved: true,
             trusted_cert_pem: None,
         },
@@ -569,7 +593,7 @@ async fn test_connections_handler(
                 connection_id: "source_default".to_string(),
                 endpoint: req.source.endpoint.clone(),
                 provider_type,
-                allowed_hosts: Vec::new(),
+                allowed_hosts: req.source.allowed_hosts.clone(),
                 tls_policy: src_tls,
                 allow_local_http: false,
                 timeout_seconds: 30,
@@ -595,6 +619,7 @@ async fn test_connections_handler(
                 timeout_seconds: 60,
                 task_poll_interval_ms: 500,
                 task_max_polls: 1200,
+                shared_staging: None,
             },
             app.vault.clone(),
         )

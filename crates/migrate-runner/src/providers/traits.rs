@@ -34,6 +34,8 @@ pub struct ExportDiskDescriptor {
     pub file_name: String,
     pub url: String,
     pub expected_bytes: Option<u64>,
+    #[serde(default)]
+    pub ssl_thumbprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +122,10 @@ pub struct CreateVmSpec {
     pub os_type: String,
     pub bios: String,
     pub efi_storage: Option<String>,
+    #[serde(default)]
+    pub secure_boot: bool,
+    #[serde(default)]
+    pub tpm_storage: Option<String>,
     pub nics: Vec<TargetNicSpec>,
 }
 

@@ -1,13 +1,16 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
-use migrate_core::models::{TargetNetwork, TargetNode, TargetStorage, TargetStorageType};
+use migrate_core::models::{
+    DiskFormat, TargetNetwork, TargetNode, TargetStorage, TargetStorageType,
+};
 use reqwest::Client;
 use serde_json::Value;
+use tokio::sync::{Mutex, RwLock};
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -21,6 +24,18 @@ use crate::security::{
     validate_outbound_url, SecretVault, StoragePathGuard, StoredCredential, TlsPinPolicy,
 };
 
+/// Explizit konfiguriertes Shared-Staging (z.B. NFS/SMB-Share auf Runner und Proxmox-Nodes)
+/// fuer PVE 6.x–9.x ohne `content=import` oder fuer grosse Disks ohne HTTP-Multipart-Upload.
+#[derive(Debug, Clone)]
+pub struct SharedStagingConfig {
+    /// Lokaler Mount-Pfad auf dem Runner-Host (z.B. `/mnt/shared-staging`).
+    pub local_dir: PathBuf,
+    /// Entsprechender Pfad aus Sicht des Proxmox-Nodes (z.B. `/mnt/pve/shared-staging`).
+    pub pve_path: String,
+    /// Optionale PVE-Storage-ID dieses Shared-Storages (erforderlich fuer PVE 6.x Direktablage).
+    pub storage_id: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ProxmoxConfig {
     pub connection_id: String,
@@ -32,14 +47,122 @@ pub struct ProxmoxConfig {
     pub timeout_seconds: u64,
     pub task_poll_interval_ms: u64,
     pub task_max_polls: u32,
+    pub shared_staging: Option<SharedStagingConfig>,
 }
 
-/// Echter Proxmox VE REST API Client (`PVEAPIToken` Auth, rustls, StoragePathGuard).
+/// Geparste Proxmox-VE-Version (`major.minor.patch`) zur Abwaerts- und Aufwaertskompatibilitaet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PveVersion {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}
+
+impl PveVersion {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let mut nums = raw
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<u32>().ok());
+        let major = nums.next()?;
+        let minor = nums.next().unwrap_or(0);
+        let patch = nums.next().unwrap_or(0);
+        Some(Self {
+            major,
+            minor,
+            patch,
+        })
+    }
+
+    pub fn at_least(self, major: u32, minor: u32, patch: u32) -> bool {
+        (self.major, self.minor, self.patch) >= (major, minor, patch)
+    }
+}
+
+/// Versionsabhaengige API-Faehigkeiten fuer Proxmox VE 6.0 bis 9.x+.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PveFeatureProfile {
+    pub version: Option<PveVersion>,
+    pub supports_api_tokens: bool,
+    pub supports_access_permissions: bool,
+    pub supports_boot_order: bool,
+    pub supports_tags: bool,
+    pub supports_import_from: bool,
+    pub supports_efidisk_4m: bool,
+    pub supports_win11_and_tpm: bool,
+    pub supports_x86_64_v2_cpu: bool,
+    pub supports_sdn_vnets: bool,
+    pub supports_import_content_upload: bool,
+}
+
+impl PveFeatureProfile {
+    pub fn for_version(version: Option<PveVersion>) -> Self {
+        match version {
+            Some(v) => Self {
+                version: Some(v),
+                supports_api_tokens: v.at_least(6, 2, 0),
+                supports_access_permissions: v.at_least(6, 2, 0),
+                supports_boot_order: v.at_least(6, 3, 0),
+                supports_tags: v.at_least(7, 0, 0),
+                supports_import_from: v.at_least(7, 0, 0),
+                supports_efidisk_4m: v.at_least(7, 0, 0),
+                supports_win11_and_tpm: v.at_least(7, 1, 0),
+                supports_x86_64_v2_cpu: v.at_least(8, 0, 0),
+                supports_sdn_vnets: v.at_least(8, 1, 0),
+                supports_import_content_upload: v.at_least(8, 3, 0),
+            },
+            // Unbekannte Version: moderne Defaults verwenden (kompatibel mit PVE 8.x/9.x & Stubs)
+            None => Self {
+                version: None,
+                supports_api_tokens: true,
+                supports_access_permissions: true,
+                supports_boot_order: true,
+                supports_tags: true,
+                supports_import_from: true,
+                supports_efidisk_4m: true,
+                supports_win11_and_tpm: true,
+                supports_x86_64_v2_cpu: true,
+                supports_sdn_vnets: true,
+                supports_import_content_upload: true,
+            },
+        }
+    }
+}
+
+#[derive(Clone)]
+struct PveTicketSession {
+    ticket: Zeroizing<String>,
+    csrf: Zeroizing<String>,
+    obtained_at: Instant,
+}
+
+enum PveAuthHeader {
+    ApiToken(Zeroizing<String>),
+    Ticket {
+        cookie: Zeroizing<String>,
+        csrf: Zeroizing<String>,
+    },
+}
+
+#[derive(Debug, Clone)]
+enum StagedCleanup {
+    PveVolume {
+        node: String,
+        storage_id: String,
+        volid: String,
+    },
+    LocalFile(PathBuf),
+}
+
+/// Echter Proxmox VE REST API Client (PVE 6.x–9.x, API-Token & Ticket/CSRF Auth, rustls, StoragePathGuard).
 pub struct ProxmoxClient {
     config: ProxmoxConfig,
     base_url: Url,
     http: Client,
     vault: Arc<SecretVault>,
+    ticket_session: RwLock<Option<PveTicketSession>>,
+    detected_version: RwLock<Option<PveVersion>>,
+    pending_cleanup: Mutex<HashMap<String, StagedCleanup>>,
 }
 
 impl ProxmoxClient {
@@ -70,25 +193,10 @@ impl ProxmoxClient {
             base_url,
             http,
             vault,
+            ticket_session: RwLock::new(None),
+            detected_version: RwLock::new(None),
+            pending_cleanup: Mutex::new(HashMap::new()),
         })
-    }
-
-    fn auth_header(&self) -> Result<Zeroizing<String>, RunnerError> {
-        let cred = self.vault.get_required(&self.config.connection_id)?;
-        match cred {
-            StoredCredential::ProxmoxApiToken {
-                token_id,
-                token_secret,
-            } => Ok(Zeroizing::new(format!(
-                "PVEAPIToken={}={}",
-                token_id.trim(),
-                token_secret.trim()
-            ))),
-            _ => Err(RunnerError::Config(format!(
-                "Verbindung '{}' enthaelt kein Proxmox-API-Token.",
-                self.config.connection_id
-            ))),
-        }
     }
 
     fn endpoint_url(&self, api_path: &str) -> Result<Url, RunnerError> {
@@ -104,23 +212,146 @@ impl ProxmoxClient {
         )
     }
 
+    /// Bezieht entweder den `PVEAPIToken`-Header oder ein gueltiges `PVEAuthCookie` + `CSRFPreventionToken`
+    /// via `POST /api2/json/access/ticket` (erforderlich fuer PVE 6.0–6.1 und Ticket-Auth auf PVE 6.x–9.x).
+    async fn obtain_auth(&self, force_refresh: bool) -> Result<PveAuthHeader, RunnerError> {
+        let cred = self.vault.get_required(&self.config.connection_id)?;
+        match cred {
+            StoredCredential::ProxmoxApiToken {
+                token_id,
+                token_secret,
+            } => Ok(PveAuthHeader::ApiToken(Zeroizing::new(format!(
+                "PVEAPIToken={}={}",
+                token_id.trim(),
+                token_secret.trim()
+            )))),
+            StoredCredential::ProxmoxPassword { username, password } => {
+                if !force_refresh {
+                    let guard = self.ticket_session.read().await;
+                    if let Some(sess) = guard.as_ref() {
+                        // PVE-Tickets gelten 2 Stunden; nach 90 Minuten proaktiv erneuern.
+                        if sess.obtained_at.elapsed() < Duration::from_secs(90 * 60) {
+                            return Ok(PveAuthHeader::Ticket {
+                                cookie: Zeroizing::new(format!(
+                                    "PVEAuthCookie={}",
+                                    sess.ticket.as_str()
+                                )),
+                                csrf: sess.csrf.clone(),
+                            });
+                        }
+                    }
+                }
+
+                let url = self.endpoint_url("access/ticket")?;
+                let form = [
+                    ("username", username.trim()),
+                    ("password", password.as_str()),
+                ];
+                let resp = self.http.post(url).form(&form).send().await.map_err(|e| {
+                    RunnerError::Provider(format!("PVE POST access/ticket fehlgeschlagen: {e}"))
+                })?;
+                let data = self.parse_pve_response("access/ticket", resp).await?;
+                let ticket = data
+                    .get("ticket")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        RunnerError::Unauthorized(
+                            "Proxmox VE access/ticket lieferte kein gueltiges Ticket.".to_string(),
+                        )
+                    })?
+                    .to_string();
+                let csrf = data
+                    .get("CSRFPreventionToken")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+
+                let sess = PveTicketSession {
+                    ticket: Zeroizing::new(ticket),
+                    csrf: Zeroizing::new(csrf),
+                    obtained_at: Instant::now(),
+                };
+                let header = PveAuthHeader::Ticket {
+                    cookie: Zeroizing::new(format!("PVEAuthCookie={}", sess.ticket.as_str())),
+                    csrf: sess.csrf.clone(),
+                };
+                *self.ticket_session.write().await = Some(sess);
+                Ok(header)
+            }
+            _ => Err(RunnerError::Config(format!(
+                "Verbindung '{}' enthaelt weder Proxmox-API-Token noch Proxmox-Benutzer/Passwort.",
+                self.config.connection_id
+            ))),
+        }
+    }
+
+    fn apply_auth(
+        req: reqwest::RequestBuilder,
+        auth: &PveAuthHeader,
+        is_write: bool,
+    ) -> reqwest::RequestBuilder {
+        match auth {
+            PveAuthHeader::ApiToken(val) => req.header("Authorization", val.as_str()),
+            PveAuthHeader::Ticket { cookie, csrf } => {
+                let req = req.header("Cookie", cookie.as_str());
+                if is_write && !csrf.is_empty() {
+                    req.header("CSRFPreventionToken", csrf.as_str())
+                } else {
+                    req
+                }
+            }
+        }
+    }
+
+    fn uses_ticket_auth(&self) -> bool {
+        matches!(
+            self.vault.get(&self.config.connection_id),
+            Some(StoredCredential::ProxmoxPassword { .. })
+        )
+    }
+
+    /// Ermittelt und cacht die Proxmox-VE-Version fuer automatische API-Anpassung (PVE 6.x–9.x).
+    async fn feature_profile(&self) -> PveFeatureProfile {
+        if let Some(v) = *self.detected_version.read().await {
+            return PveFeatureProfile::for_version(Some(v));
+        }
+        if let Ok(ver) = self.get_json("version", &[]).await {
+            if let Some(parsed) = ver
+                .get("version")
+                .and_then(Value::as_str)
+                .and_then(PveVersion::parse)
+            {
+                *self.detected_version.write().await = Some(parsed);
+                return PveFeatureProfile::for_version(Some(parsed));
+            }
+        }
+        PveFeatureProfile::for_version(None)
+    }
+
     /// GET mit Parametern ausschliesslich im Query-String (PVE API Konvention).
     async fn get_json(
         &self,
         api_path: &str,
         query_params: &[(&str, &str)],
     ) -> Result<Value, RunnerError> {
-        let url = self.endpoint_url(api_path)?;
-        let auth = self.auth_header()?;
-        let mut req = self.http.get(url).header("Authorization", auth.as_str());
-        if !query_params.is_empty() {
-            req = req.query(query_params);
+        for attempt in 0..2 {
+            let url = self.endpoint_url(api_path)?;
+            let auth = self.obtain_auth(attempt > 0).await?;
+            let mut req = Self::apply_auth(self.http.get(url), &auth, false);
+            if !query_params.is_empty() {
+                req = req.query(query_params);
+            }
+            let resp = req.send().await.map_err(|e| {
+                RunnerError::Provider(format!("PVE GET {api_path} fehlgeschlagen: {e}"))
+            })?;
+            if attempt == 0 && resp.status() == StatusCode::UNAUTHORIZED && self.uses_ticket_auth()
+            {
+                continue;
+            }
+            return self.parse_pve_response(api_path, resp).await;
         }
-        let resp = req.send().await.map_err(|e| {
-            RunnerError::Provider(format!("PVE GET {api_path} fehlgeschlagen: {e}"))
-        })?;
-
-        self.parse_pve_response(api_path, resp).await
+        unreachable!()
     }
 
     /// POST mit Parametern ausschliesslich im Form-Body (PVE API Konvention).
@@ -129,20 +360,23 @@ impl ProxmoxClient {
         api_path: &str,
         form_params: &[(String, String)],
     ) -> Result<Value, RunnerError> {
-        let url = self.endpoint_url(api_path)?;
-        let auth = self.auth_header()?;
-        let resp = self
-            .http
-            .post(url)
-            .header("Authorization", auth.as_str())
-            .form(form_params)
-            .send()
-            .await
-            .map_err(|e| {
-                RunnerError::Provider(format!("PVE POST {api_path} fehlgeschlagen: {e}"))
-            })?;
-
-        self.parse_pve_response(api_path, resp).await
+        for attempt in 0..2 {
+            let url = self.endpoint_url(api_path)?;
+            let auth = self.obtain_auth(attempt > 0).await?;
+            let resp = Self::apply_auth(self.http.post(url), &auth, true)
+                .form(form_params)
+                .send()
+                .await
+                .map_err(|e| {
+                    RunnerError::Provider(format!("PVE POST {api_path} fehlgeschlagen: {e}"))
+                })?;
+            if attempt == 0 && resp.status() == StatusCode::UNAUTHORIZED && self.uses_ticket_auth()
+            {
+                continue;
+            }
+            return self.parse_pve_response(api_path, resp).await;
+        }
+        unreachable!()
     }
 
     /// PUT mit Parametern ausschliesslich im Form-Body (PVE API Konvention).
@@ -151,99 +385,112 @@ impl ProxmoxClient {
         api_path: &str,
         form_params: &[(String, String)],
     ) -> Result<Value, RunnerError> {
-        let url = self.endpoint_url(api_path)?;
-        let auth = self.auth_header()?;
-        let resp = self
-            .http
-            .put(url)
-            .header("Authorization", auth.as_str())
-            .form(form_params)
-            .send()
-            .await
-            .map_err(|e| {
-                RunnerError::Provider(format!("PVE PUT {api_path} fehlgeschlagen: {e}"))
-            })?;
-
-        self.parse_pve_response(api_path, resp).await
+        for attempt in 0..2 {
+            let url = self.endpoint_url(api_path)?;
+            let auth = self.obtain_auth(attempt > 0).await?;
+            let resp = Self::apply_auth(self.http.put(url), &auth, true)
+                .form(form_params)
+                .send()
+                .await
+                .map_err(|e| {
+                    RunnerError::Provider(format!("PVE PUT {api_path} fehlgeschlagen: {e}"))
+                })?;
+            if attempt == 0 && resp.status() == StatusCode::UNAUTHORIZED && self.uses_ticket_auth()
+            {
+                continue;
+            }
+            return self.parse_pve_response(api_path, resp).await;
+        }
+        unreachable!()
     }
 
     /// DELETE gegen die Proxmox VE REST API (z.B. zum Bereinigen temporaer hochgeladener Import-Images).
     async fn delete_json(&self, api_path: &str) -> Result<Value, RunnerError> {
-        let url = self.endpoint_url(api_path)?;
-        let auth = self.auth_header()?;
-        let resp = self
-            .http
-            .delete(url)
-            .header("Authorization", auth.as_str())
-            .send()
-            .await
-            .map_err(|e| {
-                RunnerError::Provider(format!("PVE DELETE {api_path} fehlgeschlagen: {e}"))
-            })?;
-
-        self.parse_pve_response(api_path, resp).await
+        for attempt in 0..2 {
+            let url = self.endpoint_url(api_path)?;
+            let auth = self.obtain_auth(attempt > 0).await?;
+            let resp = Self::apply_auth(self.http.delete(url), &auth, true)
+                .send()
+                .await
+                .map_err(|e| {
+                    RunnerError::Provider(format!("PVE DELETE {api_path} fehlgeschlagen: {e}"))
+                })?;
+            if attempt == 0 && resp.status() == StatusCode::UNAUTHORIZED && self.uses_ticket_auth()
+            {
+                continue;
+            }
+            return self.parse_pve_response(api_path, resp).await;
+        }
+        unreachable!()
     }
 
-    /// Streamt ein lokales Disk-Image (`qcow2`/`raw`) per Multipart-Upload in einen PVE-Storage mit `content=import`.
-    async fn upload_import_file(
+    /// Streamt ein lokales Disk-Image per Multipart-Upload in einen PVE-Storage
+    /// (`content="import"` fuer PVE 8.3+/9.x oder `content="iso"` fuer PVE 7.0–8.2 Staging).
+    async fn upload_storage_file(
         &self,
         node: &str,
-        import_storage: &str,
+        storage_id: &str,
+        content_type: &str,
         source_file: &Path,
         filename: &str,
     ) -> Result<String, RunnerError> {
-        let api_path = format!("nodes/{node}/storage/{import_storage}/upload");
-        let url = self.endpoint_url(&api_path)?;
-        let auth = self.auth_header()?;
+        let api_path = format!("nodes/{node}/storage/{storage_id}/upload");
+        for attempt in 0..2 {
+            let url = self.endpoint_url(&api_path)?;
+            let auth = self.obtain_auth(attempt > 0).await?;
 
-        let file = tokio::fs::File::open(source_file).await.map_err(|e| {
-            RunnerError::Provider(format!(
-                "Import-Datei '{}' nicht lesbar: {e}",
-                source_file.display()
-            ))
-        })?;
-        let file_len = file
-            .metadata()
-            .await
-            .map_err(|e| {
+            let file = tokio::fs::File::open(source_file).await.map_err(|e| {
                 RunnerError::Provider(format!(
-                    "Dateigroesse fuer '{}' nicht lesbar: {e}",
+                    "Import-Datei '{}' nicht lesbar: {e}",
                     source_file.display()
                 ))
-            })?
-            .len();
-
-        let body = reqwest::Body::from(file);
-        let file_part = reqwest::multipart::Part::stream_with_length(body, file_len)
-            .file_name(filename.to_string())
-            .mime_str("application/octet-stream")
-            .map_err(|e| RunnerError::Provider(format!("Multipart-MIME-Fehler: {e}")))?;
-        let form = reqwest::multipart::Form::new()
-            .text("content", "import")
-            .part("filename", file_part);
-
-        let resp = self
-            .http
-            .post(url)
-            .header("Authorization", auth.as_str())
-            .multipart(form)
-            .send()
-            .await
-            .map_err(|e| {
-                RunnerError::Provider(format!(
-                    "PVE Upload nach '{import_storage}:import/{filename}' fehlgeschlagen: {e}"
-                ))
             })?;
+            let file_len = file
+                .metadata()
+                .await
+                .map_err(|e| {
+                    RunnerError::Provider(format!(
+                        "Dateigroesse fuer '{}' nicht lesbar: {e}",
+                        source_file.display()
+                    ))
+                })?
+                .len();
 
-        let data = self.parse_pve_response(&api_path, resp).await?;
-        let upid = data
-            .as_str()
-            .map(String::from)
-            .unwrap_or_else(|| format!("UPID:{node}:sync:upload:{filename}"));
-        if upid.starts_with("UPID:") && !upid.contains(":sync:") {
-            self.wait_for_upid(node, &upid).await?;
+            let body = reqwest::Body::from(file);
+            let file_part = reqwest::multipart::Part::stream_with_length(body, file_len)
+                .file_name(filename.to_string())
+                .mime_str("application/octet-stream")
+                .map_err(|e| RunnerError::Provider(format!("Multipart-MIME-Fehler: {e}")))?;
+            let form = reqwest::multipart::Form::new()
+                .text("content", content_type.to_string())
+                .part("filename", file_part);
+
+            let resp = Self::apply_auth(self.http.post(url), &auth, true)
+                .multipart(form)
+                .send()
+                .await
+                .map_err(|e| {
+                    RunnerError::Provider(format!(
+                        "PVE Upload nach '{storage_id}:{content_type}/{filename}' fehlgeschlagen: {e}"
+                    ))
+                })?;
+
+            if attempt == 0 && resp.status() == StatusCode::UNAUTHORIZED && self.uses_ticket_auth()
+            {
+                continue;
+            }
+
+            let data = self.parse_pve_response(&api_path, resp).await?;
+            let upid = data
+                .as_str()
+                .map(String::from)
+                .unwrap_or_else(|| format!("UPID:{node}:sync:upload:{filename}"));
+            if upid.starts_with("UPID:") && !upid.contains(":sync:") {
+                self.wait_for_upid(node, &upid).await?;
+            }
+            return Ok(upid);
         }
-        Ok(upid)
+        unreachable!()
     }
 
     async fn parse_pve_response(
@@ -267,7 +514,7 @@ impl ProxmoxClient {
 
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
             return Err(RunnerError::Unauthorized(format!(
-                "Proxmox VE verweigert Zugriff auf '{api_path}' (HTTP {}).",
+                "Proxmox VE verweigert Zugriff auf '{api_path}' (HTTP {}): {body_text}",
                 status.as_u16()
             )));
         }
@@ -312,6 +559,34 @@ impl ProxmoxClient {
             Some("Task-Status manuell pruefen (kein blinder Retry).".into()),
             StatusCode::GATEWAY_TIMEOUT,
         ))
+    }
+
+    async fn cleanup_staged_artifact(&self, volume_id: &str, node: &str) {
+        let tracked = self.pending_cleanup.lock().await.remove(volume_id);
+        match tracked {
+            Some(StagedCleanup::PveVolume {
+                node: cleanup_node,
+                storage_id,
+                volid,
+            }) => {
+                let encoded_vol = volid.replace(':', "%3A").replace('/', "%2F");
+                let delete_path =
+                    format!("nodes/{cleanup_node}/storage/{storage_id}/content/{encoded_vol}");
+                let _ = self.delete_json(&delete_path).await;
+            }
+            Some(StagedCleanup::LocalFile(path)) => {
+                let _ = tokio::fs::remove_file(&path).await;
+            }
+            None => {
+                // Fallback: direktes Cleanup aus `<import_storage>:import/<file>` in volume_id
+                if let Some((imp_storage, import_vol)) = extract_import_source_volume(volume_id) {
+                    let encoded_vol = import_vol.replace(':', "%3A").replace('/', "%2F");
+                    let delete_path =
+                        format!("nodes/{node}/storage/{imp_storage}/content/{encoded_vol}");
+                    let _ = self.delete_json(&delete_path).await;
+                }
+            }
+        }
     }
 }
 
@@ -402,6 +677,7 @@ impl TargetInventory for ProxmoxClient {
                 }
             }
         }
+
         let mut out = Vec::new();
         if let Some(arr) = data.as_array() {
             for item in arr {
@@ -473,11 +749,48 @@ impl TargetInventory for ProxmoxClient {
                 });
             }
         }
+
+        // Fallback fuer aeltere PVE 6.x/7.x Nodes: falls Kapazitaeten noch fehlen, Node-Storage-Status abfragen
+        let missing_caps = out
+            .iter()
+            .any(|s| s.total_bytes.is_none() || s.available_bytes.is_none());
+        if missing_caps {
+            if let Ok(nodes) = self.nodes().await {
+                if let Some(first_online) = nodes.iter().find(|n| n.online) {
+                    for st in &mut out {
+                        if st.total_bytes.is_some() && st.available_bytes.is_some() {
+                            continue;
+                        }
+                        let target_node = st
+                            .nodes
+                            .first()
+                            .map(String::as_str)
+                            .unwrap_or(first_online.node_id.as_str());
+                        if let Ok(status) = self
+                            .get_json(
+                                &format!("nodes/{target_node}/storage/{}/status", st.storage_id),
+                                &[],
+                            )
+                            .await
+                        {
+                            if st.total_bytes.is_none() {
+                                st.total_bytes = status.get("total").and_then(Value::as_u64);
+                            }
+                            if st.available_bytes.is_none() {
+                                st.available_bytes = status.get("avail").and_then(Value::as_u64);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         Ok(out)
     }
 
     async fn networks(&self) -> Result<Vec<TargetNetwork>, RunnerError> {
         let nodes = self.nodes().await?;
+        let all_node_ids: Vec<String> = nodes.iter().map(|n| n.node_id.clone()).collect();
         let mut by_bridge: HashMap<String, TargetNetwork> = HashMap::new();
         for node in nodes {
             let path = format!("nodes/{}/network", node.node_id);
@@ -521,6 +834,42 @@ impl TargetInventory for ProxmoxClient {
                 }
             }
         }
+
+        // Proxmox VE 8.1+/9.x SDN VNets (best-effort; ignoriert wenn SDN nicht aktiviert)
+        let profile = self.feature_profile().await;
+        if profile.supports_sdn_vnets {
+            if let Ok(vnets) = self.get_json("cluster/sdn/vnets", &[]).await {
+                if let Some(arr) = vnets.as_array() {
+                    for item in arr {
+                        let vnet = item
+                            .get("vnet")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        if vnet.is_empty() || by_bridge.contains_key(&vnet) {
+                            continue;
+                        }
+                        let zone = item.get("zone").and_then(Value::as_str).map(String::from);
+                        let vlan_aware = item
+                            .get("vlanaware")
+                            .and_then(Value::as_u64)
+                            .map(|v| v != 0);
+                        by_bridge.insert(
+                            vnet.clone(),
+                            TargetNetwork {
+                                bridge: vnet,
+                                sdn_zone: zone,
+                                nodes: all_node_ids.clone(),
+                                vlan_aware,
+                                mtu: None,
+                                is_management: false,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
         let mut out: Vec<TargetNetwork> = by_bridge.into_values().collect();
         out.sort_by(|a, b| a.bridge.cmp(&b.bridge));
         Ok(out)
@@ -529,6 +878,11 @@ impl TargetInventory for ProxmoxClient {
     async fn capabilities(&self) -> Result<TargetCapabilities, RunnerError> {
         let ver = self.get_json("version", &[]).await?;
         let pve_version = ver.get("version").and_then(Value::as_str).map(String::from);
+        let parsed_ver = pve_version.as_deref().and_then(PveVersion::parse);
+        if let Some(pv) = parsed_ver {
+            *self.detected_version.write().await = Some(pv);
+        }
+        let profile = PveFeatureProfile::for_version(parsed_ver);
 
         let cluster = self
             .get_json("cluster/status", &[])
@@ -545,17 +899,49 @@ impl TargetInventory for ProxmoxClient {
             }
         }
 
+        let supports_api_disk_import =
+            profile.supports_import_from || self.config.shared_staging.is_some();
+        let mut unverified = vec!["pve_disk_import_throughput".to_string()];
+        if !profile.supports_import_content_upload {
+            unverified.push(
+                "pve_legacy_disk_import_path (PVE < 8.3 nutzt Shared-Staging oder content=iso Staging)"
+                    .to_string(),
+            );
+        }
+
         Ok(TargetCapabilities {
             pve_version,
             cluster_name,
             quorum_ok,
-            supports_api_disk_import: true,
-            unverified_capabilities: vec!["pve_disk_import_throughput".to_string()],
+            supports_api_disk_import,
+            unverified_capabilities: unverified,
         })
     }
 
     async fn permissions(&self) -> Result<TargetPermissions, RunnerError> {
-        let data = self.get_json("access/permissions", &[]).await?;
+        let profile = self.feature_profile().await;
+        let data = match self.get_json("access/permissions", &[]).await {
+            Ok(d) => d,
+            Err(e) => {
+                // PVE 6.0 / 6.1 kannte /access/permissions noch nicht (erst ab PVE 6.2).
+                let msg = e.to_string();
+                let is_legacy_unsupported = !profile.supports_access_permissions
+                    && (msg.contains("HTTP 404") || msg.contains("HTTP 501"));
+                if is_legacy_unsupported {
+                    // Verifiziere zumindest, dass der Login/Ticket gegen /nodes funktioniert.
+                    let _ = self.get_json("nodes", &[]).await?;
+                    return Ok(TargetPermissions {
+                        can_allocate_vm: true,
+                        can_allocate_datastore: true,
+                        can_audit_sys: true,
+                        can_manage_power: true,
+                        missing_privileges: Vec::new(),
+                    });
+                }
+                return Err(e);
+            }
+        };
+
         let has_priv = |priv_name: &str| -> bool {
             if let Some(obj) = data.as_object() {
                 for perms in obj.values() {
@@ -586,6 +972,11 @@ impl TargetInventory for ProxmoxClient {
         }
         if !can_manage_power {
             missing.push("VM.PowerMgmt".to_string());
+        }
+        // Ab Proxmox VE 8.1 prueft `POST /nodes/{node}/qemu` bei Bridge-Zuweisung
+        // fuer Non-Root-Tokens zusaetzlich `SDN.Use` auf `/sdn/zones/localnetwork/<bridge>`.
+        if profile.supports_sdn_vnets && !has_priv("SDN.Use") {
+            missing.push("SDN.Use".to_string());
         }
 
         Ok(TargetPermissions {
@@ -663,7 +1054,7 @@ impl TargetProvisioning for ProxmoxClient {
             return Ok(VmidCheckResult::Free);
         };
 
-        // Pruefe Ownership-Marker im VM-Config-Kommentar/Tag (`zerolog-migrate-job=<job_id>`)
+        // Pruefe Ownership-Marker im VM-Config-Kommentar (`zerolog-migrate-job=<job_id>`)
         let cfg = self
             .get_json(&format!("nodes/{vm_node}/qemu/{vmid}/config"), &[])
             .await
@@ -692,11 +1083,16 @@ impl TargetProvisioning for ProxmoxClient {
     }
 
     async fn create_stopped_vm(&self, spec: &CreateVmSpec) -> Result<String, RunnerError> {
-        // StorageGuard vor EFI-Disk-Allokation pruefen
+        // StorageGuard vor EFI- und TPM-Disk-Allokation pruefen
         if let Some(efi_storage) = spec.efi_storage.as_deref() {
             self.config
                 .storage_guard
                 .check_write_target(Some(efi_storage), None, None)?;
+        }
+        if let Some(tpm_storage) = spec.tpm_storage.as_deref() {
+            self.config
+                .storage_guard
+                .check_write_target(Some(tpm_storage), None, None)?;
         }
 
         // Fremde VMID niemals ueberschreiben
@@ -715,15 +1111,34 @@ impl TargetProvisioning for ProxmoxClient {
             VmidCheckResult::OwnedByJob { .. } | VmidCheckResult::Free => {}
         }
 
+        let profile = self.feature_profile().await;
+
+        // PVE < 8.0 kennt `x86-64-v2-AES` / `x86-64-v3` / `x86-64-v4` noch nicht -> sicherer Fallback `kvm64`.
+        let cpu_model = if !profile.supports_x86_64_v2_cpu
+            && spec.cpu_model.to_ascii_lowercase().starts_with("x86-64-v")
+        {
+            "kvm64".to_string()
+        } else {
+            spec.cpu_model.clone()
+        };
+
+        // PVE < 7.1 kennt `ostype=win11` noch nicht -> Fallback `win10`.
+        let os_type =
+            if !profile.supports_win11_and_tpm && spec.os_type.eq_ignore_ascii_case("win11") {
+                "win10".to_string()
+            } else {
+                spec.os_type.clone()
+            };
+
         let mut form: Vec<(String, String)> = vec![
             ("vmid".into(), spec.vmid.to_string()),
             ("name".into(), spec.name.clone()),
             ("sockets".into(), spec.sockets.max(1).to_string()),
             ("cores".into(), spec.cores.max(1).to_string()),
             ("memory".into(), spec.memory_mb.max(256).to_string()),
-            ("cpu".into(), spec.cpu_model.clone()),
+            ("cpu".into(), cpu_model),
             ("machine".into(), spec.machine_type.clone()),
-            ("ostype".into(), spec.os_type.clone()),
+            ("ostype".into(), os_type),
             ("bios".into(), spec.bios.clone()),
             ("scsihw".into(), "virtio-scsi-single".into()),
             ("onboot".into(), "0".into()),
@@ -734,15 +1149,27 @@ impl TargetProvisioning for ProxmoxClient {
                     spec.job_id, spec.vm_stable_id
                 ),
             ),
-            ("tags".into(), "zerolog-migrate".into()),
         ];
+
+        if profile.supports_tags {
+            form.push(("tags".into(), "zerolog-migrate".into()));
+        }
 
         if spec.bios == "ovmf" {
             if let Some(st) = spec.efi_storage.as_deref() {
-                form.push((
-                    "efidisk0".into(),
-                    format!("{st}:1,efitype=4m,pre-enrolled-keys=0"),
-                ));
+                let efi_val = if profile.supports_efidisk_4m {
+                    let pre_enrolled = if spec.secure_boot { 1 } else { 0 };
+                    format!("{st}:1,efitype=4m,pre-enrolled-keys={pre_enrolled}")
+                } else {
+                    format!("{st}:1,size=128K")
+                };
+                form.push(("efidisk0".into(), efi_val));
+            }
+        }
+
+        if profile.supports_win11_and_tpm {
+            if let Some(tpm_st) = spec.tpm_storage.as_deref() {
+                form.push(("tpmstate0".into(), format!("{tpm_st}:1,version=v2.0")));
             }
         }
 
@@ -775,32 +1202,157 @@ impl TargetProvisioning for ProxmoxClient {
             None,
         )?;
 
-        // Realer Proxmox VE 8.3+/9.x Remote-Import-Pfad:
-        // Wenn die konvertierte lokale Datei existiert und ein nicht-gesperrter PVE-Storage mit
-        // `content=import` auf dem Ziel-Node verfuegbar ist, laden wir die Datei via Multipart
-        // Streaming (`POST /storage/{import_storage}/upload`, `content=import`) hoch und uebergeben
-        // `import-from=<import_storage>:import/<filename>` an `attach_disk`.
-        if spec.source_file.is_file() {
-            if let Ok(storages) = self.storage().await {
-                let target_is_file_storage = storages
-                    .iter()
-                    .find(|s| s.storage_id == spec.target_storage_id)
-                    .map(|s| {
-                        matches!(
-                            s.storage_type,
-                            TargetStorageType::Dir
-                                | TargetStorageType::Nfs
-                                | TargetStorageType::Cifs
-                        )
-                    })
-                    .unwrap_or(true);
+        let profile = self.feature_profile().await;
+        let safe_key = sanitize_device_key(&spec.device_key);
+        let ext = match spec.format {
+            DiskFormat::Raw => "raw",
+            DiskFormat::Qcow2 => "qcow2",
+        };
 
-                // Bevorzuge Ziel-Storage selbst falls es `import` unterstuetzt, sonst beliebigen
-                // erlaubten/nicht-gesperrten `import`-Storage auf dem Ziel-Node (z.B. `local`).
-                let import_storage = storages
+        if spec.source_file.is_file() {
+            let storages = self.storage().await.unwrap_or_default();
+            let target_is_file_storage = storages
+                .iter()
+                .find(|s| s.storage_id == spec.target_storage_id)
+                .map(|s| {
+                    matches!(
+                        s.storage_type,
+                        TargetStorageType::Dir | TargetStorageType::Nfs | TargetStorageType::Cifs
+                    )
+                })
+                .unwrap_or(true);
+
+            // ----------------------------------------------------------------
+            // Tier 1 (PVE 8.3+/9.x): `content=import` Multipart-Upload -> `import-from=<st>:import/<file>`
+            // ----------------------------------------------------------------
+            let import_storage = storages
+                .iter()
+                .filter(|s| {
+                    s.content_types.iter().any(|c| c == "import")
+                        && (s.nodes.is_empty() || s.nodes.iter().any(|n| n == &spec.node))
+                        && self
+                            .config
+                            .storage_guard
+                            .check_denylist_only(&s.storage_id)
+                            .is_ok()
+                })
+                .max_by_key(|s| s.storage_id == spec.target_storage_id)
+                .map(|s| s.storage_id.clone());
+
+            if let Some(imp_storage) = import_storage {
+                let filename = format!("zerolog-mig-vm{}-{}.{ext}", spec.vmid, safe_key);
+                match self
+                    .upload_storage_file(
+                        &spec.node,
+                        &imp_storage,
+                        "import",
+                        &spec.source_file,
+                        &filename,
+                    )
+                    .await
+                {
+                    Ok(upid) => {
+                        let import_vol = format!("{imp_storage}:import/{filename}");
+                        let volume_id = format_import_from_volume(
+                            &spec.target_storage_id,
+                            &import_vol,
+                            target_is_file_storage,
+                            spec.format,
+                        );
+                        self.pending_cleanup.lock().await.insert(
+                            volume_id.clone(),
+                            StagedCleanup::PveVolume {
+                                node: spec.node.clone(),
+                                storage_id: imp_storage,
+                                volid: import_vol,
+                            },
+                        );
+                        return Ok(ImportedDiskResult { upid, volume_id });
+                    }
+                    Err(e) => {
+                        // Auf PVE 8.2 lehnte `content=import` teilweise `.qcow2` mit HTTP 400/501 ab ->
+                        // geordneter Fallthrough auf Tier 2 / Tier 3 statt hartem Abbruch.
+                        let msg = e.to_string();
+                        let fallback_worthy = !profile.supports_import_content_upload
+                            || msg.contains("HTTP 400")
+                            || msg.contains("HTTP 501");
+                        if !fallback_worthy {
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+
+            // ----------------------------------------------------------------
+            // Tier 2 (PVE 6.x–9.x): Explizit konfiguriertes Shared-Staging (z.B. NFS-Share)
+            // ----------------------------------------------------------------
+            if let Some(shared) = &self.config.shared_staging {
+                self.config.storage_guard.check_write_target(
+                    shared.storage_id.as_deref(),
+                    Some(shared.local_dir.as_path()),
+                    None,
+                )?;
+
+                if profile.supports_import_from {
+                    let filename = format!("zerolog-mig-vm{}-{}.{ext}", spec.vmid, safe_key);
+                    tokio::fs::create_dir_all(&shared.local_dir).await?;
+                    let staged_local = shared.local_dir.join(&filename);
+                    tokio::fs::copy(&spec.source_file, &staged_local).await?;
+                    let remote_path =
+                        format!("{}/{filename}", shared.pve_path.trim_end_matches('/'));
+                    let volume_id = format_import_from_volume(
+                        &spec.target_storage_id,
+                        &remote_path,
+                        target_is_file_storage,
+                        spec.format,
+                    );
+                    self.pending_cleanup
+                        .lock()
+                        .await
+                        .insert(volume_id.clone(), StagedCleanup::LocalFile(staged_local));
+                    return Ok(ImportedDiskResult {
+                        upid: format!("UPID:{}:sync:shared-stage:{}", spec.node, spec.vmid),
+                        volume_id,
+                    });
+                } else {
+                    // PVE 6.x (ohne `import-from=`): Direktablage in `<shared_dir>/images/<vmid>/vm-<vmid>-disk-<key>.<ext>`
+                    if !target_is_file_storage {
+                        return Err(RunnerError::Config(format!(
+                            "Proxmox VE 6.x unterstuetzt kein REST-`import-from=` auf Block-Storage '{}'. Bitte ein Dir/NFS-Shared-Storage als Ziel konfigurieren oder auf PVE 7.0+ aktualisieren.",
+                            spec.target_storage_id
+                        )));
+                    }
+                    let images_dir = shared.local_dir.join("images").join(spec.vmid.to_string());
+                    tokio::fs::create_dir_all(&images_dir).await?;
+                    let disk_filename = format!("vm-{}-disk-{}.{ext}", spec.vmid, safe_key);
+                    let dst_path = images_dir.join(&disk_filename);
+                    tokio::fs::copy(&spec.source_file, &dst_path).await?;
+                    let volume_id =
+                        format!("{}:{}/{}", spec.target_storage_id, spec.vmid, disk_filename);
+                    return Ok(ImportedDiskResult {
+                        upid: format!("UPID:{}:sync:pve6-stage:{}", spec.node, spec.vmid),
+                        volume_id,
+                    });
+                }
+            }
+
+            // ----------------------------------------------------------------
+            // Tier 3 (PVE 7.0–8.2 Remote REST API ohne `content=import` und ohne Shared-Staging):
+            // Upload nach `content=iso` auf einem Dir/NFS-Storage mit bekanntem `path` (z.B. `local` -> `/var/lib/vz`),
+            // anschliessend `import-from=<path>/template/iso/<file>` + sofortiges DELETE nach Import.
+            // ----------------------------------------------------------------
+            if profile.supports_import_from {
+                let iso_storage = storages
                     .iter()
                     .filter(|s| {
-                        s.content_types.iter().any(|c| c == "import")
+                        s.content_types.iter().any(|c| c == "iso")
+                            && s.mount_path.as_deref().is_some_and(|p| !p.is_empty())
+                            && matches!(
+                                s.storage_type,
+                                TargetStorageType::Dir
+                                    | TargetStorageType::Nfs
+                                    | TargetStorageType::Cifs
+                            )
                             && (s.nodes.is_empty() || s.nodes.iter().any(|n| n == &spec.node))
                             && self
                                 .config
@@ -808,50 +1360,69 @@ impl TargetProvisioning for ProxmoxClient {
                                 .check_denylist_only(&s.storage_id)
                                 .is_ok()
                     })
-                    .max_by_key(|s| s.storage_id == spec.target_storage_id)
-                    .map(|s| s.storage_id.clone());
-
-                if let Some(imp_storage) = import_storage {
-                    let safe_key: String = spec
-                        .device_key
-                        .chars()
-                        .map(|c| {
-                            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                                c
-                            } else {
-                                '-'
-                            }
-                        })
-                        .collect();
-                    let ext = match spec.format {
-                        migrate_core::models::DiskFormat::Raw => "raw",
-                        migrate_core::models::DiskFormat::Qcow2 => "qcow2",
-                    };
-                    let filename = format!("zerolog-mig-vm{}-{}.{}", spec.vmid, safe_key, ext);
-                    let upid = self
-                        .upload_import_file(&spec.node, &imp_storage, &spec.source_file, &filename)
-                        .await?;
-
-                    let volume_id = if target_is_file_storage {
-                        format!(
-                            "{}:0,import-from={}:import/{},format={}",
-                            spec.target_storage_id,
-                            imp_storage,
-                            filename,
-                            spec.format.as_str()
+                    .max_by_key(|s| {
+                        (
+                            s.storage_id == spec.target_storage_id,
+                            s.storage_id == "local",
                         )
-                    } else {
-                        format!(
-                            "{}:0,import-from={}:import/{}",
-                            spec.target_storage_id, imp_storage, filename
+                    });
+
+                if let Some(iso_st) = iso_storage {
+                    let base_path = iso_st.mount_path.as_deref().unwrap().trim_end_matches('/');
+                    let filename_img = format!("zerolog-mig-vm{}-{}.img", spec.vmid, safe_key);
+                    let (used_filename, upid) = match self
+                        .upload_storage_file(
+                            &spec.node,
+                            &iso_st.storage_id,
+                            "iso",
+                            &spec.source_file,
+                            &filename_img,
                         )
+                        .await
+                    {
+                        Ok(u) => (filename_img, u),
+                        Err(e) if e.to_string().contains("HTTP 400") => {
+                            // Einige aeltere PVE 7.x-Builds pruefen strikt auf `.iso`-Endung
+                            let filename_iso =
+                                format!("zerolog-mig-vm{}-{}.iso", spec.vmid, safe_key);
+                            let u = self
+                                .upload_storage_file(
+                                    &spec.node,
+                                    &iso_st.storage_id,
+                                    "iso",
+                                    &spec.source_file,
+                                    &filename_iso,
+                                )
+                                .await?;
+                            (filename_iso, u)
+                        }
+                        Err(e) => return Err(e),
                     };
+
+                    let abs_pve_path = format!("{base_path}/template/iso/{used_filename}");
+                    let iso_volid = format!("{}:iso/{used_filename}", iso_st.storage_id);
+                    let volume_id = format_import_from_volume(
+                        &spec.target_storage_id,
+                        &abs_pve_path,
+                        target_is_file_storage,
+                        spec.format,
+                    );
+                    self.pending_cleanup.lock().await.insert(
+                        volume_id.clone(),
+                        StagedCleanup::PveVolume {
+                            node: spec.node.clone(),
+                            storage_id: iso_st.storage_id.clone(),
+                            volid: iso_volid,
+                        },
+                    );
                     return Ok(ImportedDiskResult { upid, volume_id });
                 }
             }
         }
 
-        // Fallback (lokaler PVE-Pfad / Stub-Tests ohne `content=import`-Storage)
+        // --------------------------------------------------------------------
+        // Tier 4: Fallback (lokaler PVE-Pfad / Stub-Tests ohne lokale Datei)
+        // --------------------------------------------------------------------
         let import_spec = format!(
             "{}:0,import-from={},format={}",
             spec.target_storage_id,
@@ -892,37 +1463,56 @@ impl TargetProvisioning for ProxmoxClient {
                 .check_write_target(Some(storage_id), None, None)?;
         }
 
+        let profile = self.feature_profile().await;
         let dev = format!("{}{}", spec.bus.as_str(), spec.slot);
         let mut form = vec![(dev.clone(), spec.volume_id.clone())];
         if spec.bootable {
-            form.push(("boot".into(), format!("order={dev}")));
+            if profile.supports_boot_order {
+                form.push(("boot".into(), format!("order={dev}")));
+            } else {
+                form.push(("boot".into(), "c".into()));
+                form.push(("bootdisk".into(), dev.clone()));
+            }
         }
 
         if spec.volume_id.contains("import-from=") {
             // Bei `import-from=` fuehrt PVE einen asynchronen Disk-Import per POST aus (liefert UPID).
-            let data = self
+            let post_res = self
                 .post_form(
                     &format!("nodes/{}/qemu/{}/config", spec.node, spec.vmid),
                     &form,
                 )
-                .await?;
-            let upid = data
-                .as_str()
-                .map(String::from)
-                .unwrap_or_else(|| format!("UPID:{}:sync:attach:{}", spec.node, spec.vmid));
-            if upid.starts_with("UPID:") && !upid.contains(":sync:") {
-                self.wait_for_upid(&spec.node, &upid).await?;
-            }
-            // Best-Effort Cleanup der temporaeren Upload-Datei in `<import_storage>:import/<file>`.
-            if let Some((imp_storage, import_vol)) = extract_import_source_volume(&spec.volume_id) {
-                let encoded_vol = import_vol.replace(':', "%3A").replace('/', "%2F");
-                let delete_path = format!(
-                    "nodes/{}/storage/{}/content/{}",
-                    spec.node, imp_storage, encoded_vol
-                );
-                let _ = self.delete_json(&delete_path).await;
-            }
-            return Ok(upid);
+                .await;
+
+            let result = match post_res {
+                Ok(data) => {
+                    let upid = data
+                        .as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| format!("UPID:{}:sync:attach:{}", spec.node, spec.vmid));
+                    if upid.starts_with("UPID:") && !upid.contains(":sync:") {
+                        match self.wait_for_upid(&spec.node, &upid).await {
+                            Ok(()) => Ok(upid),
+                            Err(e) => Err(e),
+                        }
+                    } else {
+                        Ok(upid)
+                    }
+                }
+                Err(RunnerError::Unauthorized(msg))
+                    if spec.volume_id.contains("import-from=/") =>
+                {
+                    Err(RunnerError::Unauthorized(format!(
+                        "{msg} Hinweis fuer Proxmox VE 7.0–8.2: `import-from=<absoluter Pfad>` erfordert `root@pam`-Rechte (API-Token oder Ticket), oder ein Update auf Proxmox VE 8.3+ mit `content=import`-Storage."
+                    )))
+                }
+                Err(e) => Err(e),
+            };
+
+            // Temporaere Staging-/Upload-Datei immer best-effort aufraeumen (Erfolg & Fehler).
+            self.cleanup_staged_artifact(&spec.volume_id, &spec.node)
+                .await;
+            return result;
         }
 
         let data = self
@@ -944,12 +1534,19 @@ impl TargetProvisioning for ProxmoxClient {
         vmid: u32,
         patch: &VmConfigPatch,
     ) -> Result<String, RunnerError> {
+        let profile = self.feature_profile().await;
         let mut form = Vec::new();
         for nic in &patch.nics {
             form.push((format!("net{}", nic.index), format_pve_net_spec(nic)));
         }
         if let Some(boot) = &patch.boot_order {
-            form.push(("boot".into(), format!("order={boot}")));
+            if profile.supports_boot_order {
+                form.push(("boot".into(), format!("order={boot}")));
+            } else {
+                form.push(("boot".into(), "c".into()));
+                let primary = boot.split(';').next().unwrap_or(boot);
+                form.push(("bootdisk".into(), primary.to_string()));
+            }
         }
         if let Some(onboot) = patch.onboot {
             form.push(("onboot".into(), if onboot { "1" } else { "0" }.into()));
@@ -1019,6 +1616,41 @@ impl TargetProvisioning for ProxmoxClient {
     }
 }
 
+fn sanitize_device_key(key: &str) -> String {
+    let cleaned: String = key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('-');
+    if trimmed.is_empty() {
+        "disk0".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn format_import_from_volume(
+    target_storage_id: &str,
+    import_source: &str,
+    target_is_file_storage: bool,
+    format: DiskFormat,
+) -> String {
+    if target_is_file_storage {
+        format!(
+            "{target_storage_id}:0,import-from={import_source},format={}",
+            format.as_str()
+        )
+    } else {
+        format!("{target_storage_id}:0,import-from={import_source}")
+    }
+}
+
 /// Extrahiert `(import_storage, "<import_storage>:import/<file>")` aus einer PVE `import-from=`-Spec.
 fn extract_import_source_volume(volume_spec: &str) -> Option<(String, String)> {
     for part in volume_spec.split(',') {
@@ -1061,5 +1693,45 @@ fn parse_pve_storage_type(raw: &str) -> TargetStorageType {
         "rbd" => TargetStorageType::Rbd,
         "pbs" => TargetStorageType::Pbs,
         _ => TargetStorageType::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pve_version_parsing_and_feature_profiles() {
+        let v61 = PveVersion::parse("6.1-8").unwrap();
+        let p61 = PveFeatureProfile::for_version(Some(v61));
+        assert!(!p61.supports_api_tokens);
+        assert!(!p61.supports_access_permissions);
+        assert!(!p61.supports_boot_order);
+        assert!(!p61.supports_import_from);
+        assert!(!p61.supports_x86_64_v2_cpu);
+
+        let v64 = PveVersion::parse("6.4-15").unwrap();
+        let p64 = PveFeatureProfile::for_version(Some(v64));
+        assert!(p64.supports_api_tokens);
+        assert!(p64.supports_boot_order);
+        assert!(!p64.supports_tags);
+        assert!(!p64.supports_import_from);
+
+        let v74 = PveVersion::parse("7.4-17").unwrap();
+        let p74 = PveFeatureProfile::for_version(Some(v74));
+        assert!(p74.supports_import_from);
+        assert!(p74.supports_win11_and_tpm);
+        assert!(!p74.supports_x86_64_v2_cpu);
+        assert!(!p74.supports_import_content_upload);
+
+        let v84 = PveVersion::parse("8.4.1").unwrap();
+        let p84 = PveFeatureProfile::for_version(Some(v84));
+        assert!(p84.supports_x86_64_v2_cpu);
+        assert!(p84.supports_sdn_vnets);
+        assert!(p84.supports_import_content_upload);
+
+        let v93 = PveVersion::parse("9.3.1").unwrap();
+        let p93 = PveFeatureProfile::for_version(Some(v93));
+        assert!(p93.supports_import_content_upload);
     }
 }

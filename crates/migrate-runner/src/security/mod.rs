@@ -527,6 +527,11 @@ pub enum StoredCredential {
         #[serde(with = "zeroizing_string_serde")]
         token_secret: Zeroizing<String>,
     },
+    ProxmoxPassword {
+        username: String,
+        #[serde(with = "zeroizing_string_serde")]
+        password: Zeroizing<String>,
+    },
     BackupSecret {
         username: Option<String>,
         #[serde(with = "zeroizing_string_serde")]
@@ -546,6 +551,11 @@ impl fmt::Debug for StoredCredential {
                 .debug_struct("ProxmoxApiToken")
                 .field("token_id", token_id)
                 .field("token_secret", &"[REDACTED]")
+                .finish(),
+            Self::ProxmoxPassword { username, .. } => f
+                .debug_struct("ProxmoxPassword")
+                .field("username", username)
+                .field("password", &"[REDACTED]")
                 .finish(),
             Self::BackupSecret { username, .. } => f
                 .debug_struct("BackupSecret")
@@ -741,14 +751,16 @@ pub fn redact_sensitive(input: &str) -> String {
         )
         .unwrap()
     });
-    let pve_re = PVE_TOKEN_RE.get_or_init(|| Regex::new(r"PVEAPIToken=[^\s;,]+").unwrap());
+    let pve_re = PVE_TOKEN_RE.get_or_init(|| {
+        Regex::new(r"(?i)(PVEAPIToken|PVEAuthCookie|CSRFPreventionToken)=[^\s;,]+").unwrap()
+    });
     let bearer_re = BEARER_RE
         .get_or_init(|| Regex::new(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+").unwrap());
     let cookie_re =
         COOKIE_RE.get_or_init(|| Regex::new(r"(?im)^(Set-Cookie|Cookie)\s*:\s*[^\r\n]+").unwrap());
     let json_secret_re = JSON_SECRET_RE.get_or_init(|| {
         Regex::new(
-            r#"(?i)("(?:password|passwd|secret|token|token_secret|api_key|apikey|passphrase|csrf_token|bearer_token|bootstrap_token)"\s*:\s*)"[^"]*""#,
+            r#"(?i)("(?:password|passwd|secret|token|token_secret|api_key|apikey|passphrase|csrf_token|bearer_token|bootstrap_token|ticket|CSRFPreventionToken)"\s*:\s*)"[^"]*""#,
         )
         .unwrap()
     });
@@ -762,7 +774,7 @@ pub fn redact_sensitive(input: &str) -> String {
     });
 
     let s = pem_re.replace_all(input, "[REDACTED_PRIVATE_KEY]");
-    let s = pve_re.replace_all(&s, "PVEAPIToken=[REDACTED]");
+    let s = pve_re.replace_all(&s, "$1=[REDACTED]");
     let s = bearer_re.replace_all(&s, "$1 [REDACTED]");
     let s = cookie_re.replace_all(&s, "$1: [REDACTED]");
     let s = json_secret_re.replace_all(&s, r#"$1"[REDACTED]""#);
@@ -940,6 +952,32 @@ impl TlsPinPolicy {
             .collect()
     }
 
+    /// Parst einen oder mehrere kommagetrennte SHA-256-Fingerprints (z.B. vCenter + ESXi-Hosts).
+    pub fn parse_fingerprint_list(raw: &str) -> Result<Vec<String>, RunnerError> {
+        let mut out = Vec::new();
+        for part in raw.split(',') {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let norm = Self::normalize_fingerprint(trimmed);
+            if norm.len() != 64 || !norm.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(RunnerError::Config(
+                    "Pinned SHA-256 Fingerprint muss genau 64 Hex-Zeichen enthalten.".to_string(),
+                ));
+            }
+            if !out.contains(&norm) {
+                out.push(norm);
+            }
+        }
+        if out.is_empty() {
+            return Err(RunnerError::Config(
+                "Pinned SHA-256 Fingerprint darf nicht leer sein.".to_string(),
+            ));
+        }
+        Ok(out)
+    }
+
     /// Prueft den beobachteten Leaf-Zertifikats-Fingerprint (DER-Bytes oder Hex-String).
     pub fn verify_observed_fingerprint_hex(&self, observed_hex: &str) -> Result<(), RunnerError> {
         if let Self::PinnedLeafSha256 {
@@ -956,13 +994,27 @@ impl TlsPinPolicy {
                     StatusCode::FORBIDDEN,
                 ));
             }
-            let expected = Self::normalize_fingerprint(expected_sha256);
+            let allowed_pins = Self::parse_fingerprint_list(expected_sha256).map_err(|_| {
+                RunnerError::coded(
+                    MIG_SEC_TLS_PIN_MISMATCH,
+                    format!(
+                        "Ungueltiger erwarteter TLS-Zertifikats-Fingerprint: {expected_sha256}"
+                    ),
+                    Some("64-stelligen SHA-256-Fingerprint konfigurieren.".into()),
+                    StatusCode::BAD_GATEWAY,
+                )
+            })?;
             let observed = Self::normalize_fingerprint(observed_hex);
-            if expected.len() != 64 || !constant_time_eq(expected.as_bytes(), observed.as_bytes()) {
+            let matched = observed.len() == 64
+                && allowed_pins
+                    .iter()
+                    .any(|exp| constant_time_eq(exp.as_bytes(), observed.as_bytes()));
+            if !matched {
                 return Err(RunnerError::coded(
                     MIG_SEC_TLS_PIN_MISMATCH,
                     format!(
-                        "TLS-Zertifikats-Fingerprint stimmt nicht ueberein (erwartet: {expected}, beobachtet: {observed})."
+                        "TLS-Zertifikats-Fingerprint stimmt nicht ueberein (erwartet: {}, beobachtet: {observed}).",
+                        allowed_pins.join(",")
                     ),
                     Some(
                         "Moeglicher Zertifikatswechsel oder MITM-Angriff. Verbindung gestoppt bis zur manuellen Pruefung."
@@ -1009,14 +1061,8 @@ impl TlsPinPolicy {
                         StatusCode::FORBIDDEN,
                     ));
                 }
-                let norm = Self::normalize_fingerprint(expected_sha256);
-                if norm.len() != 64 || !norm.chars().all(|c| c.is_ascii_hexdigit()) {
-                    return Err(RunnerError::Config(
-                        "Pinned SHA-256 Fingerprint muss genau 64 Hex-Zeichen enthalten."
-                            .to_string(),
-                    ));
-                }
-                let verifier = std::sync::Arc::new(PinnedSha256CertVerifier::new(norm));
+                let allowed_pins = Self::parse_fingerprint_list(expected_sha256)?;
+                let verifier = std::sync::Arc::new(PinnedSha256CertVerifier::new(allowed_pins));
                 let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
                 let tls_cfg = rustls::ClientConfig::builder_with_provider(provider)
                     .with_safe_default_protocol_versions()
@@ -1037,17 +1083,18 @@ impl TlsPinPolicy {
 }
 
 /// Kryptografischer rustls Leaf-Zertifikats-Pin-Verifier (prueft exakten SHA-256-Fingerprint
-/// des End-Entity-Zertifikats sowie die echte TLS-Handshake-Signatur ohne `insecure`-Bypass).
+/// des End-Entity-Zertifikats gegen eine oder mehrere freigegebene Pins sowie die echte
+/// TLS-Handshake-Signatur ohne `insecure`-Bypass).
 #[derive(Debug)]
 struct PinnedSha256CertVerifier {
-    expected_sha256: String,
+    allowed_sha256: Vec<String>,
     algs: rustls::crypto::WebPkiSupportedAlgorithms,
 }
 
 impl PinnedSha256CertVerifier {
-    fn new(expected_sha256: String) -> Self {
+    fn new(allowed_sha256: Vec<String>) -> Self {
         Self {
-            expected_sha256,
+            allowed_sha256,
             algs: rustls::crypto::ring::default_provider().signature_verification_algorithms,
         }
     }
@@ -1063,7 +1110,11 @@ impl rustls::client::danger::ServerCertVerifier for PinnedSha256CertVerifier {
         _now: rustls::pki_types::UnixTime,
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         let observed = sha256_hex(end_entity.as_ref());
-        if constant_time_eq(self.expected_sha256.as_bytes(), observed.as_bytes()) {
+        if self
+            .allowed_sha256
+            .iter()
+            .any(|exp| constant_time_eq(exp.as_bytes(), observed.as_bytes()))
+        {
             Ok(rustls::client::danger::ServerCertVerified::assertion())
         } else {
             Err(rustls::Error::InvalidCertificate(
@@ -1072,7 +1123,8 @@ impl rustls::client::danger::ServerCertVerifier for PinnedSha256CertVerifier {
                         std::io::ErrorKind::PermissionDenied,
                         format!(
                             "TLS-Zertifikats-Fingerprint stimmt nicht ueberein (erwartet: {}, beobachtet: {})",
-                            self.expected_sha256, observed
+                            self.allowed_sha256.join(","),
+                            observed
                         ),
                     ),
                 ))),

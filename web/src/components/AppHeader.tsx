@@ -75,6 +75,17 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
             ))}
           </nav>
 
+          <a
+            href="https://github.com/ZerologCH/zerolog-migrate"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-sm"
+            data-testid="header-github-link"
+            title="Quellcode auf GitHub (MIT-Lizenz)"
+          >
+            GitHub · MIT-Lizenz
+          </a>
+
           <button
             type="button"
             className="btn btn-sm"

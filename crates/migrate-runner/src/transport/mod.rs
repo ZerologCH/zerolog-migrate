@@ -126,8 +126,21 @@ pub async fn stream_disk_to_staging<E: SourceExport + ?Sized>(
     let mut last_hb = Instant::now();
     let mut heartbeats_sent = 0u32;
 
+    // Multi-Disk-Fortschritt ueber die gesamte Export-Lease monoton im Bereich 1..=99 verteilen,
+    // da ESXi 7.0+ bei ruecklaeufigen oder erneuten Prozentwerten nach 100 mit
+    // `InvalidArgument: percent` abbricht.
+    let total_disks = lease.disks.len().max(1);
+    let disk_idx = lease
+        .disks
+        .iter()
+        .position(|d| d.device_key == disk.device_key && d.url == disk.url)
+        .unwrap_or(0);
+    let pct_start = ((disk_idx * 98) / total_disks).clamp(1, 98) as u8;
+    let pct_end = (((disk_idx + 1) * 98) / total_disks).clamp(pct_start as usize, 99) as u8;
+    let mut last_pct = pct_start;
+
     // Initialer Heartbeat zu Beginn des Disk-Streams
-    exporter.heartbeat(lease, 1).await?;
+    exporter.heartbeat(lease, pct_start).await?;
     heartbeats_sent += 1;
 
     while let Some(chunk_res) = stream.next().await {
@@ -140,12 +153,16 @@ pub async fn stream_disk_to_staging<E: SourceExport + ?Sized>(
         bytes_written = bytes_written.saturating_add(chunk.len() as u64);
 
         if last_hb.elapsed() >= heartbeat_interval {
+            let span = u64::from(pct_end.saturating_sub(pct_start));
             let pct = match disk.expected_bytes {
-                Some(exp) if exp > 0 => {
-                    ((bytes_written.saturating_mul(99)) / exp).clamp(1, 99) as u8
+                Some(exp) if exp > 0 && span > 0 => {
+                    let delta = (bytes_written.saturating_mul(span)) / exp;
+                    (u64::from(pct_start) + delta).min(u64::from(pct_end)) as u8
                 }
-                _ => 50,
-            };
+                _ => pct_start.saturating_add((pct_end - pct_start) / 2),
+            }
+            .max(last_pct);
+            last_pct = pct;
             exporter.heartbeat(lease, pct).await?;
             heartbeats_sent += 1;
             last_hb = Instant::now();
@@ -171,7 +188,8 @@ pub async fn stream_disk_to_staging<E: SourceExport + ?Sized>(
     // Atomares Umbenennen erst nach vollstaendiger Verifikation
     fs::rename(&partial_path, &final_path).await?;
 
-    exporter.heartbeat(lease, 100).await?;
+    let final_disk_pct = pct_end.max(last_pct);
+    exporter.heartbeat(lease, final_disk_pct).await?;
     heartbeats_sent += 1;
 
     Ok(StagedDiskResult {

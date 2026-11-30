@@ -453,6 +453,7 @@ impl SourceExport for FakeSourceProvider {
                     file_name: format!("disk-{idx}.vmdk"),
                     url: format!("https://esxi-fake.local/nfc/{lease_id}/disk-{idx}.vmdk"),
                     expected_bytes: payload_len,
+                    ssl_thumbprint: None,
                 }
             })
             .collect();

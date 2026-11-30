@@ -1492,6 +1492,8 @@ impl Orchestrator {
             let target_format = disk_targets
                 .iter()
                 .find(|(dk, ..)| dk == &staged.device_key)
+                .or_else(|| disk_targets.get(idx))
+                .or_else(|| disk_targets.first())
                 .map(|(_, _, _, fmt, _, _)| *fmt)
                 .unwrap_or(DiskFormat::Qcow2);
             let ext = match target_format {
@@ -1658,6 +1660,12 @@ impl Orchestrator {
                 } else {
                     None
                 },
+                secure_boot: vm.secure_boot.unwrap_or(false),
+                tpm_storage: if vm.tpm_present == Some(true) {
+                    disk_targets.first().map(|(_, s, ..)| s.clone())
+                } else {
+                    None
+                },
                 nics: initial_nics,
             })
             .await
@@ -1707,6 +1715,7 @@ impl Orchestrator {
             let (_, storage_id, mount_path, fmt, bus, slot) = disk_targets
                 .iter()
                 .find(|(dk, ..)| dk == &conv.device_key)
+                .or_else(|| disk_targets.get(idx))
                 .cloned()
                 .unwrap_or_else(|| {
                     (
