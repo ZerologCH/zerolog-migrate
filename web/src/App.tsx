@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { OfflineAdapter } from './adapters/OfflineAdapter';
 import { RunnerApiAdapter } from './adapters/RunnerApiAdapter';
 import { AppHeader, type AppMode, type NavItem, type ThemeMode } from './components/AppHeader';
+import { CompatibilityAndLimits } from './components/CompatibilityAndLimits';
 import { DownloadHub } from './components/DownloadHub';
 import { OfflinePlanner } from './features/offline/OfflinePlanner';
 import { RunnerApp } from './features/runner/RunnerApp';
@@ -63,11 +64,13 @@ export const App: React.FC<{ forcedMode?: AppMode }> = ({ forcedMode }) => {
     mode === 'offline'
       ? [
           { id: 'planner', label: 'Offline-Planer' },
+          { id: 'compatibility', label: 'Kompatibilitaet & Grenzen' },
           { id: 'download', label: 'Download-Hub' },
         ]
       : [
           { id: 'wizard', label: 'Migrations-Wizard' },
           { id: 'dashboard', label: 'Live-Dashboard' },
+          { id: 'compatibility', label: 'Kompatibilitaet & Grenzen' },
           { id: 'download', label: 'Download-Hub' },
         ];
 
@@ -84,13 +87,16 @@ export const App: React.FC<{ forcedMode?: AppMode }> = ({ forcedMode }) => {
       />
 
       <main className="app-main">
-        {activeView === 'download' ? (
+        {activeView === 'compatibility' ? (
+          <CompatibilityAndLimits />
+        ) : activeView === 'download' ? (
           <DownloadHub />
         ) : mode === 'offline' && offlineAdapter ? (
           <OfflinePlanner
             adapter={offlineAdapter}
             wasmReady={wasmReady}
             wasmError={wasmError}
+            onOpenCompatibility={() => setActiveView('compatibility')}
           />
         ) : runnerApi ? (
           <RunnerApp
@@ -110,7 +116,15 @@ export const App: React.FC<{ forcedMode?: AppMode }> = ({ forcedMode }) => {
               : 'Lokaler Runner auf 127.0.0.1'}
           </span>
           <span>
-            Open Source (<strong>MIT-Lizenz</strong>) |{' '}
+            Open Source (
+            <a
+              href="https://github.com/ZerologCH/zerolog-migrate/blob/main/LICENSE"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <strong>MIT-Lizenz</strong>
+            </a>
+            ) |{' '}
             <a
               href="https://github.com/ZerologCH/zerolog-migrate"
               target="_blank"
@@ -118,6 +132,24 @@ export const App: React.FC<{ forcedMode?: AppMode }> = ({ forcedMode }) => {
               data-testid="footer-github-link"
             >
               github.com/ZerologCH/zerolog-migrate
+            </a>{' '}
+            |{' '}
+            <a
+              href="https://github.com/ZerologCH/zerolog-migrate/commits/main"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="footer-changelog-link"
+            >
+              Changelog
+            </a>{' '}
+            |{' '}
+            <a
+              href="https://github.com/ZerologCH/zerolog-migrate/issues"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="footer-issues-link"
+            >
+              Issues
             </a>{' '}
             | Schema v1
           </span>

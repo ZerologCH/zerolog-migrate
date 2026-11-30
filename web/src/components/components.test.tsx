@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { CapacitySummary } from './CapacitySummary';
+import { CompatibilityAndLimits } from './CompatibilityAndLimits';
 import { DownloadHub } from './DownloadHub';
 import { VirtualizedVmTable } from './VirtualizedVmTable';
 import { RunnerDashboard } from '../features/runner/RunnerDashboard';
@@ -201,5 +202,32 @@ describe('UI components and safety invariants', () => {
 
     expect(screen.getByText('99 %')).toBeInTheDocument();
     expect(screen.getByText('MIG-ROLLBACK-PROD-BLOCKED')).toBeInTheDocument();
+  });
+
+  it('renders tested versions, guest OS and disk formats, known limits, backup/rollback and license/changelog/issues in CompatibilityAndLimits', () => {
+    render(<CompatibilityAndLimits />);
+    expect(screen.getByTestId('compatibility-and-limits')).toBeInTheDocument();
+    expect(screen.getByText(/VMware ESXi 6.7 U3, 7.0 U3, 8.0 U3/)).toBeInTheDocument();
+    expect(screen.getByText(/Proxmox VE 7.4, 8.4, 9.3.1/)).toBeInTheDocument();
+    expect(screen.getByText(/Alpine Linux 3.21/)).toBeInTheDocument();
+    expect(screen.getByText(/VMDK zu qcow2 \/ raw/)).toBeInTheDocument();
+    expect(screen.getByText(/MIG-VM-SNAPSHOTS-PRESENT/)).toBeInTheDocument();
+    expect(screen.getByText(/MIG-VM-ENCRYPTED/)).toBeInTheDocument();
+    expect(screen.getByText(/MIG-VM-TPM-PRESENT/)).toBeInTheDocument();
+    expect(screen.getByText(/MIG-VM-SECURE-BOOT/)).toBeInTheDocument();
+    expect(screen.getByText(/MIG-VM-WINDOWS-VIRTIO-UNVERIFIED/)).toBeInTheDocument();
+    expect(screen.getByText(/MIG-ROLLBACK-PROD-BLOCKED/)).toBeInTheDocument();
+    expect(screen.getByTestId('compat-license-link')).toHaveAttribute(
+      'href',
+      'https://github.com/ZerologCH/zerolog-migrate/blob/main/LICENSE',
+    );
+    expect(screen.getByTestId('compat-changelog-link')).toHaveAttribute(
+      'href',
+      'https://github.com/ZerologCH/zerolog-migrate/commits/main',
+    );
+    expect(screen.getByTestId('compat-issues-link')).toHaveAttribute(
+      'href',
+      'https://github.com/ZerologCH/zerolog-migrate/issues',
+    );
   });
 });

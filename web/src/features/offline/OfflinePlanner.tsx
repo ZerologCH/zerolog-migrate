@@ -19,6 +19,7 @@ interface OfflinePlannerProps {
   adapter: OfflineAdapter;
   wasmReady: boolean;
   wasmError: string | null;
+  onOpenCompatibility?: () => void;
 }
 
 const STEPS = [
@@ -36,6 +37,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
   adapter,
   wasmReady,
   wasmError,
+  onOpenCompatibility,
 }) => {
   const [step, setStep] = useState<StepId>('import');
   const [plan, setPlan] = useState<MigrationPlan | null>(null);
@@ -522,6 +524,32 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                 </span>
               </label>
             </div>
+          </div>
+
+          <div className="panel" data-testid="planner-scope-summary">
+            <div className="panel-header">
+              <h3 className="section-heading" style={{ margin: 0 }}>
+                Getesteter Umfang, Grenzen und Backup vor Migration
+              </h3>
+              {onOpenCompatibility ? (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={onOpenCompatibility}
+                  data-testid="open-compatibility-btn"
+                >
+                  Kompatibilitaet, Grenzen & Rollback
+                </button>
+              ) : null}
+            </div>
+            <p className="muted" style={{ marginTop: 0 }}>
+              Zweistufiger Ablauf statt blindem One-Click: Planung und Validierung laufen lokal im
+              Browser; Backup, Konvertierung (VMDK zu qcow2/raw) und Import fuehrt der lokale
+              Runner auf Ihrer Infrastruktur aus. Lab-verifiziert: ESXi 6.7 U3 / 7.0 U3 / 8.0 U3
+              nach Proxmox VE 7.4 / 8.4 / 9.3.1 (Directory und LVM-thin, Alpine Linux 3.21). Vor
+              jeder Migration unabhaengiges Backup anlegen und Snapshots, Verschluesselung, vTPM,
+              Secure Boot sowie VirtIO-Treiber pruefen.
+            </p>
           </div>
 
           <div className="panel">
