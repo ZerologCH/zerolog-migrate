@@ -43,7 +43,7 @@ const DEFAULT_CAPABILITIES: Capabilities = {
   cold_migration_supported: true,
   warm_migration_supported: false,
   warm_migration_reason:
-    'Warm-Migration benoetigt externes VMware VDDK/CBT-Plugin (im Cold-MVP nicht gebuendelt).',
+    'Warm-Migration benötigt externes VMware VDDK/CBT-Plugin (im Cold-MVP nicht gebündelt).',
   qemu_img_available: true,
   virt_v2v_available: false,
   storage_allowlist: [],
@@ -102,7 +102,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
       const latest = await api.getJob(activeJob.job_id);
       setActiveJob(latest);
     } catch {
-      // Snapshot-Fehler werden ueber den UI-Status abgefangen.
+      // Snapshot-Fehler werden über den UI-Status abgefangen.
     }
   }, [api, activeJob]);
 
@@ -179,7 +179,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
       const raw = await file.text();
       const parsed = JSON.parse(raw) as MigrationPlan;
       await applyPlanUpdate(parsed);
-      setNotice(`Migrationsplan "${file.name}" uebernommen.`);
+      setNotice(`Migrationsplan "${file.name}" übernommen.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -195,7 +195,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
       const res = await api.testConnections(conn);
       setSourceCheck(res.source);
       setTargetCheck(res.target);
-      setNotice('Verbindungs- und Berechtigungspruefung abgeschlossen.');
+      setNotice('Verbindungs- und Berechtigungsprüfung abgeschlossen.');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -220,7 +220,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
           tls_fingerprint_sha256: res.fingerprint_sha256,
         },
       }));
-      setNotice(`TLS-Fingerprint fuer ${check.endpoint} gepinnt.`);
+      setNotice(`TLS-Fingerprint für ${check.endpoint} gepinnt.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -267,7 +267,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
         reason: skipReason.trim(),
       });
       setSkipGateToken(token);
-      setNotice(`Backup-Skip-Gate-Token gueltig bis ${token.expires_at}.`);
+      setNotice(`Backup-Skip-Gate-Token gültig bis ${token.expires_at}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -345,7 +345,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
           </div>
           <div>
             <button type="submit" className="btn btn-primary" disabled={authBusy}>
-              {authBusy ? 'Pruefe Token...' : 'Sitzung starten'}
+              {authBusy ? 'Prüfe Token...' : 'Sitzung starten'}
             </button>
           </div>
         </form>
@@ -528,7 +528,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                 disabled={busy}
                 onClick={() => void handleTestConnections()}
               >
-                Verbindungen & Rechte pruefen
+                Verbindungen & Rechte prüfen
               </button>
               <button
                 type="button"
@@ -562,12 +562,12 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                 <div className="panel-header">
                   <h3 className="panel-title">{label}: {check.endpoint}</h3>
                   <span className={check.ok ? 'badge badge-ok' : 'badge badge-error'}>
-                    {check.ok ? 'Erreichbar' : 'Pruefung fehlgeschlagen'}
+                    {check.ok ? 'Erreichbar' : 'Prüfung fehlgeschlagen'}
                   </span>
                 </div>
                 {check.tls_pin_required && check.observed_fingerprint_sha256 ? (
                   <div className="alert alert-warn">
-                    <strong>Out-of-Band TLS-Pruefung erforderlich:</strong> Selbstsigniertes oder
+                    <strong>Out-of-Band TLS-Prüfung erforderlich:</strong> Selbstsigniertes oder
                     unbekanntes Zertifikat erkannt. Vergleichen Sie den SHA-256-Fingerprint am
                     Hypervisor:
                     <div className="mono" style={{ margin: '6px 0' }}>
@@ -579,12 +579,12 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                       disabled={busy}
                       onClick={() => void handleConfirmFingerprint(role, check)}
                     >
-                      TLS-Fingerprint bestaetigen und pinnen
+                      TLS-Fingerprint bestätigen und pinnen
                     </button>
                   </div>
                 ) : null}
                 {check.permissions.length > 0 ? (
-                  <div className="table-scroll">
+                  <div className="table-scroll" tabIndex={0}>
                     <table className="data-table">
                       <thead>
                         <tr>
@@ -680,7 +680,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
               </div>
 
               <div className="panel">
-                <h3 className="section-heading">Kapazitaet & Konflikte</h3>
+                <h3 className="section-heading">Kapazität & Konflikte</h3>
                 <CapacitySummary capacity={validation?.capacity ?? null} />
               </div>
             </>
@@ -697,7 +697,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
               <div className="panel-header">
                 <h2 className="panel-title">Backup-Gate vor Konvertierung und Import</h2>
                 <span className={plan.backup_policy.enabled ? 'badge badge-ok' : 'badge badge-warn'}>
-                  {plan.backup_policy.enabled ? 'Backup aktiv' : 'Backup deaktiviert (Skip-Gate noetig)'}
+                  {plan.backup_policy.enabled ? 'Backup aktiv' : 'Backup deaktiviert (Skip-Gate nötig)'}
                 </span>
               </div>
 
@@ -713,7 +713,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                   }
                 />
                 <span>
-                  Vollstaendiges Backup der exportierten Original-Disks vor Ziel-Import erstellen
+                  Vollständiges Backup der exportierten Original-Disks vor Ziel-Import erstellen
                   (empfohlener Standard).
                 </span>
               </label>
@@ -808,7 +808,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                   <div>
                     <h3 className="section-heading">Betroffene VMs ({selectedVms.length})</h3>
                     <div className="mono muted">
-                      {selectedVms.map((v) => `${v.name} (${v.stable_id})`).join(', ') || 'Keine VMs ausgewaehlt'}
+                      {selectedVms.map((v) => `${v.name} (${v.stable_id})`).join(', ') || 'Keine VMs ausgewählt'}
                     </div>
                   </div>
 
@@ -820,7 +820,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                         onChange={(e) => setSkipCheck1(e.target.checked)}
                       />
                       <span>
-                        Fuer alle gelisteten VMs existiert ein geprueftes, aktuelles externes
+                        Für alle gelisteten VMs existiert ein geprüftes, aktuelles externes
                         Backup inklusive dokumentiertem Restore-Pfad.
                       </span>
                     </label>
@@ -842,20 +842,20 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                         onChange={(e) => setSkipCheck3(e.target.checked)}
                       />
                       <span>
-                        Mir ist bewusst, dass jede Aenderung am Migrationsplan den Plan-Digest und
-                        damit das Skip-Gate-Token sofort ungueltig macht.
+                        Mir ist bewusst, dass jede Änderung am Migrationsplan den Plan-Digest und
+                        damit das Skip-Gate-Token sofort ungültig macht.
                       </span>
                     </label>
                   </div>
 
                   <div className="field">
-                    <label htmlFor="skip-reason">Begruendung fuer das Audit-Journal</label>
+                    <label htmlFor="skip-reason">Begründung für das Audit-Journal</label>
                     <input
                       id="skip-reason"
                       className="input"
                       value={skipReason}
                       onChange={(e) => setSkipReason(e.target.value)}
-                      placeholder="z.B. Externes PBS-Backup vom 27.11.2026 geprueft"
+                      placeholder="z.B. Externes PBS-Backup vom 27.11.2026 geprüft"
                     />
                   </div>
 
@@ -894,7 +894,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
             <div className="empty-state">Kein Plan geladen.</div>
           ) : (
             <div className="panel stack-md">
-              <h2 className="panel-title">Ausfuehrung, Bandbreite und Richtlinien</h2>
+              <h2 className="panel-title">Ausführung, Bandbreite und Richtlinien</h2>
 
               <div className="stack-sm">
                 <label className="checkbox-row">
@@ -911,7 +911,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                     }
                   />
                   <span>
-                    <strong>Cold-Migration</strong> (empfohlen und verfuegbar)
+                    <strong>Cold-Migration</strong> (empfohlen und verfügbar)
                   </span>
                 </label>
                 <label className="checkbox-row muted">
@@ -931,7 +931,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                   <span>
                     <strong>Warm-Migration</strong>:{' '}
                     {capabilities.warm_migration_supported
-                      ? 'Verfuegbar'
+                      ? 'Verfügbar'
                       : capabilities.warm_migration_reason}
                   </span>
                 </label>
@@ -965,7 +965,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                 </div>
 
                 <div className="field">
-                  <label htmlFor="par-global">Parallelitaet global (1 bis 32)</label>
+                  <label htmlFor="par-global">Parallelität global (1 bis 32)</label>
                   <input
                     id="par-global"
                     type="number"
@@ -986,7 +986,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                 </div>
 
                 <div className="field">
-                  <label htmlFor="par-host">Parallelitaet pro Host (1 bis 16)</label>
+                  <label htmlFor="par-host">Parallelität pro Host (1 bis 16)</label>
                   <input
                     id="par-host"
                     type="number"
@@ -1007,7 +1007,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                 </div>
 
                 <div className="field">
-                  <label htmlFor="par-ds">Parallelitaet pro Datastore (1 bis 16)</label>
+                  <label htmlFor="par-ds">Parallelität pro Datastore (1 bis 16)</label>
                   <input
                     id="par-ds"
                     type="number"
@@ -1048,7 +1048,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                   >
                     <option value="graceful_only">Nur sauberes Herunterfahren</option>
                     <option value="graceful_then_prompt_hard">
-                      Sauber, danach explizite Rueckfrage fuer Hard-Poweroff
+                      Sauber, danach explizite Rückfrage für Hard-Poweroff
                     </option>
                   </select>
                 </div>
@@ -1183,7 +1183,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                       disabled={busy}
                       onClick={() => void handleDryRun()}
                     >
-                      Dry-Run ausfuehren
+                      Dry-Run ausführen
                     </button>
                     <button
                       type="button"
@@ -1200,13 +1200,13 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                   <div className="stack-md">
                     <div className="summary-strip">
                       <div className="summary-cell">
-                        <span className="summary-label">Startfaehig</span>
+                        <span className="summary-label">Startfähig</span>
                         <span className="summary-value">
                           {dryRunReport.can_start ? 'Ja' : 'Gesperrt'}
                         </span>
                       </div>
                       <div className="summary-cell">
-                        <span className="summary-label">Geschaetzte Downtime (inkl. Backup)</span>
+                        <span className="summary-label">Geschätzte Downtime (inkl. Backup)</span>
                         <span className="summary-value">
                           {formatDurationRange(
                             dryRunReport.estimated_downtime_min_seconds,
@@ -1221,7 +1221,7 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                     </div>
 
                     {dryRunReport.expected_writes.length > 0 ? (
-                      <div className="table-scroll">
+                      <div className="table-scroll" tabIndex={0}>
                         <table className="data-table">
                           <thead>
                             <tr>
@@ -1247,8 +1247,8 @@ export const RunnerApp: React.FC<RunnerAppProps> = ({ api, activeTab, onSwitchTa
                   </div>
                 ) : (
                   <p className="muted" style={{ margin: 0 }}>
-                    Fuehren Sie zuerst einen Dry-Run aus, um alle erwarteten Schreiboperationen und
-                    die geschaetzte Downtime zu pruefen.
+                    Führen Sie zuerst einen Dry-Run aus, um alle erwarteten Schreiboperationen und
+                    die geschätzte Downtime zu prüfen.
                   </p>
                 )}
               </div>

@@ -134,7 +134,7 @@ export const VirtualizedVmTable: React.FC<VirtualizedVmTableProps> = ({
             value={powerFilter}
             onChange={(e) => setPowerFilter(e.target.value as 'all' | PowerState)}
           >
-            <option value="all">Alle Zustaende</option>
+            <option value="all">Alle Zustände</option>
             <option value="powered_on">Eingeschaltet</option>
             <option value="powered_off">Ausgeschaltet</option>
             <option value="suspended">Angehalten</option>
@@ -185,7 +185,7 @@ export const VirtualizedVmTable: React.FC<VirtualizedVmTableProps> = ({
               className="btn btn-sm"
               onClick={() => onSelectAllFiltered(filteredIds, true)}
             >
-              Gefilterte auswaehlen
+              Gefilterte auswählen
             </button>
             <button
               type="button"
@@ -230,8 +230,8 @@ export const VirtualizedVmTable: React.FC<VirtualizedVmTableProps> = ({
                 <>
                   <div role="columnheader">Ziel-Node</div>
                   <div role="columnheader">ISO weglassen</div>
-                  <div role="columnheader">Prioritaet</div>
-                  <div role="columnheader">Abhaengigkeiten</div>
+                  <div role="columnheader">Priorität</div>
+                  <div role="columnheader">Abhängigkeiten</div>
                   <div role="columnheader">Workload / Diagnose</div>
                 </>
               ) : (
@@ -264,7 +264,7 @@ export const VirtualizedVmTable: React.FC<VirtualizedVmTableProps> = ({
                       <div role="gridcell">
                         <input
                           type="checkbox"
-                          aria-label={`VM ${vm.name} auswaehlen`}
+                          aria-label={`VM ${vm.name} auswählen`}
                           checked={vm.selected}
                           onChange={(e) => onToggleSelect?.(vm.stable_id, e.target.checked)}
                         />
@@ -299,7 +299,7 @@ export const VirtualizedVmTable: React.FC<VirtualizedVmTableProps> = ({
                         <div role="gridcell">
                           <select
                             className="select"
-                            aria-label={`Ziel-Node fuer ${vm.name}`}
+                            aria-label={`Ziel-Node für ${vm.name}`}
                             value={vm.target_config.target_node ?? ''}
                             onChange={(e) =>
                               onUpdateTargetNode?.(vm.stable_id, e.target.value || null)
@@ -331,7 +331,7 @@ export const VirtualizedVmTable: React.FC<VirtualizedVmTableProps> = ({
                             min={0}
                             max={100}
                             className="input num"
-                            aria-label={`Prioritaet fuer ${vm.name}`}
+                            aria-label={`Priorität für ${vm.name}`}
                             value={vm.target_config.priority}
                             onChange={(e) => {
                               const parsed = Number.parseInt(e.target.value, 10);
@@ -349,7 +349,7 @@ export const VirtualizedVmTable: React.FC<VirtualizedVmTableProps> = ({
                           <input
                             type="text"
                             className="input mono"
-                            aria-label={`Abhaengige VM-IDs fuer ${vm.name}`}
+                            aria-label={`Abhängige VM-IDs für ${vm.name}`}
                             value={vm.target_config.depends_on_vms.join(', ')}
                             placeholder="ID1, ID2"
                             onChange={(e) => {

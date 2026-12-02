@@ -88,7 +88,7 @@ pub fn parse_plan_json(raw: &str) -> Result<MigrationPlan, CoreError> {
     let (major, _minor, _patch) =
         parse_semver(&version_str).ok_or_else(|| CoreError::UnsupportedSchemaVersion {
             version: version_str.clone(),
-            reason: "Ungueltiges SemVer-Format (erwartet MAJOR.MINOR.PATCH).".to_string(),
+            reason: "Ungültiges SemVer-Format (erwartet MAJOR.MINOR.PATCH).".to_string(),
         })?;
 
     let migrated_from = match major {
@@ -101,7 +101,7 @@ pub fn parse_plan_json(raw: &str) -> Result<MigrationPlan, CoreError> {
             return Err(CoreError::UnsupportedSchemaVersion {
                 version: version_str,
                 reason: format!(
-                    "Unbekannte Major-Version {major}. Nur Schema v1.x (und Migration von v0.x) wird unterstuetzt."
+                    "Unbekannte Major-Version {major}. Nur Schema v1.x (und Migration von v0.x) wird unterstützt."
                 ),
             });
         }
@@ -118,8 +118,8 @@ pub fn parse_plan_json(raw: &str) -> Result<MigrationPlan, CoreError> {
             plan.plan_id.clone(),
             "plan",
             format!("Legacy-Plan von Schema-Version {old_ver} auf {SCHEMA_VERSION_V1} migriert."),
-            "Der importierte Plan verwendete eine aeltere v0.x-Struktur (z.B. memory_mb/size_gb oder fehlende plan_id).",
-            "Migrierten Plan pruefen, erneut validieren und im kanonischen v1-Format exportieren.",
+            "Der importierte Plan verwendete eine ältere v0.x-Struktur (z.B. memory_mb/size_gb oder fehlende plan_id).",
+            "Migrierten Plan prüfen, erneut validieren und im kanonischen v1-Format exportieren.",
         ));
     }
 
@@ -135,14 +135,14 @@ fn validate_plan_basic_constraints(plan: &MigrationPlan) -> Result<(), CoreError
     if let Some(digest) = &plan.plan_digest {
         if !is_valid_sha256_prefixed(digest) {
             return Err(CoreError::InvalidPlan(format!(
-                "Feld 'plan_digest' hat kein gueltiges sha256-Format: {digest}"
+                "Feld 'plan_digest' hat kein gültiges sha256-Format: {digest}"
             )));
         }
     }
     if let Some(fp) = &plan.inventory_fingerprint {
         if !is_valid_sha256_prefixed(fp) {
             return Err(CoreError::InvalidPlan(format!(
-                "Feld 'inventory_fingerprint' hat kein gueltiges sha256-Format: {fp}"
+                "Feld 'inventory_fingerprint' hat kein gültiges sha256-Format: {fp}"
             )));
         }
     }
@@ -352,7 +352,7 @@ pub fn scan_value_for_secrets(value: &Value, path: &str) -> Result<(), CoreError
                         return Err(CoreError::SecretDetected {
                             field: child_path,
                             reason: format!(
-                                "Schluesselname enthaelt verbotenes Secret-Muster '{forbidden}'."
+                                "Schlüsselname enthält verbotenes Secret-Muster '{forbidden}'."
                             ),
                         });
                     }
@@ -432,7 +432,7 @@ fn check_string_for_secret_patterns(text: &str, path: &str) -> Result<(), CoreEr
     if key_re.is_match(trimmed) {
         return Err(CoreError::SecretDetected {
             field: path.to_string(),
-            reason: "API-Schluessel-Muster im Plan-Feld erkannt.".to_string(),
+            reason: "API-Schlüssel-Muster im Plan-Feld erkannt.".to_string(),
         });
     }
 
@@ -1233,7 +1233,7 @@ pub fn sample_inventory_plan() -> MigrationPlan {
                 mtu: Some(1500),
                 auto_mapped: false,
                 justification: Some(
-                    "Produktions-VLAN 100 auf VLAN-faehige Bridge vmbr1.".to_string(),
+                    "Produktions-VLAN 100 auf VLAN-fähige Bridge vmbr1.".to_string(),
                 ),
             },
             NetworkMapping {
@@ -1245,7 +1245,7 @@ pub fn sample_inventory_plan() -> MigrationPlan {
                 target_vlan_id: None,
                 mtu: Some(9000),
                 auto_mapped: false,
-                justification: Some("DMZ-Trunk auf VLAN-faehige Bridge vmbr2.".to_string()),
+                justification: Some("DMZ-Trunk auf VLAN-fähige Bridge vmbr2.".to_string()),
             },
         ],
         storage_mappings: vec![

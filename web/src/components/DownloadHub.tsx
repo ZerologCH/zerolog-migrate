@@ -35,11 +35,11 @@ export const DownloadHub: React.FC = () => {
     <div className="stack-md" data-testid="download-hub">
       <section className="panel">
         <div className="panel-header">
-          <h2 className="panel-title">Lokaler Runner fuer reale Migrationen</h2>
+          <h2 className="panel-title">Lokaler Runner für reale Migrationen</h2>
           <span className="badge badge-info">Loopback 127.0.0.1:8080</span>
         </div>
         <p>
-          Der Offline-Planer im Browser greift nicht auf Hypervisoren zu. Fuer Live-Discovery,
+          Der Offline-Planer im Browser greift nicht auf Hypervisoren zu. Für Live-Discovery,
           Backup, Konvertierung und Proxmox-Import starten Sie den lokalen Runner auf einem Host in
           Ihrem Verwaltungsnetz.
         </p>
@@ -57,7 +57,7 @@ export const DownloadHub: React.FC = () => {
               {copied === 'docker-run' ? 'Kopiert' : 'Befehl kopieren'}
             </button>
           </div>
-          <pre className="code-block" data-testid="docker-run-command">
+          <pre className="code-block" tabIndex={0} data-testid="docker-run-command">
             <code>{DOCKER_RUN_CMD}</code>
           </pre>
 
@@ -65,11 +65,11 @@ export const DownloadHub: React.FC = () => {
             Mit dedizierten Staging- und Backup-Mounts
           </h3>
           <p className="muted" style={{ margin: 0 }}>
-            Mounten Sie fuer produktive Laeufe ausreichend schnellen Speicher unter <code>/staging</code>{' '}
-            (mindestens 2x groesste gleichzeitig migrierte Disk plus Sicherheitsreserve) sowie Ihr
-            Backup-Ziel unter <code>/backup</code>. Der Container laeuft als Non-Root (UID 10001).
+            Mounten Sie für produktive Läufe ausreichend schnellen Speicher unter <code>/staging</code>{' '}
+            (mindestens 2x grösste gleichzeitig migrierte Disk plus Sicherheitsreserve) sowie Ihr
+            Backup-Ziel unter <code>/backup</code>. Der Container läuft als Non-Root (UID 10001).
           </p>
-          <pre className="code-block">
+          <pre className="code-block" tabIndex={0}>
             <code>{DOCKER_MOUNTS_CMD}</code>
           </pre>
         </div>
@@ -77,9 +77,9 @@ export const DownloadHub: React.FC = () => {
 
       <section className="panel">
         <h2 className="panel-title" style={{ marginBottom: 10 }}>
-          Plattform-Faehigkeiten und Verifikationsstatus
+          Plattform-Fähigkeiten und Verifikationsstatus
         </h2>
-        <div className="table-scroll">
+        <div className="table-scroll" tabIndex={0}>
           <table className="data-table">
             <thead>
               <tr>
@@ -93,34 +93,34 @@ export const DownloadHub: React.FC = () => {
               <tr>
                 <td className="mono">Linux x86_64</td>
                 <td>
-                  <span className="badge badge-ok">Primaer</span>
+                  <span className="badge badge-ok">Primär</span>
                 </td>
                 <td>qemu-img nativ; virt-v2v optional als Host-Paket</td>
-                <td>Empfohlene Plattform fuer nativen Betrieb und Docker.</td>
+                <td>Empfohlene Plattform für nativen Betrieb und Docker.</td>
               </tr>
               <tr>
                 <td className="mono">Linux arm64</td>
                 <td>
-                  <span className="badge badge-warn">Sekundaer (unverified)</span>
+                  <span className="badge badge-warn">Sekundär (unverified)</span>
                 </td>
-                <td>qemu-img nativ; virt-v2v eingeschraenkt</td>
+                <td>qemu-img nativ; virt-v2v eingeschränkt</td>
                 <td>Multi-Arch-Build und Lab-Abnahme stehen noch aus.</td>
               </tr>
               <tr>
                 <td className="mono">Windows x86_64</td>
                 <td>
-                  <span className="badge badge-warn">Sekundaer (unverified)</span>
+                  <span className="badge badge-warn">Sekundär (unverified)</span>
                 </td>
-                <td>Kein natives virt-v2v; WSL2 oder Linux-Container noetig</td>
-                <td>Offline-Planer im Browser voll nutzbar; Runner ueber Linux-Host empfohlen.</td>
+                <td>Kein natives virt-v2v; WSL2 oder Linux-Container nötig</td>
+                <td>Offline-Planer im Browser voll nutzbar; Runner über Linux-Host empfohlen.</td>
               </tr>
               <tr>
                 <td className="mono">macOS arm64 / x86_64</td>
                 <td>
-                  <span className="badge badge-warn">Sekundaer (unverified)</span>
+                  <span className="badge badge-warn">Sekundär (unverified)</span>
                 </td>
                 <td>qemu-img via Homebrew; kein natives virt-v2v</td>
-                <td>Offline-Planer im Browser voll nutzbar; Runner ueber Linux-VM/Container.</td>
+                <td>Offline-Planer im Browser voll nutzbar; Runner über Linux-VM/Container.</td>
               </tr>
             </tbody>
           </table>
@@ -129,31 +129,31 @@ export const DownloadHub: React.FC = () => {
 
       <section className="panel">
         <h2 className="panel-title" style={{ marginBottom: 10 }}>
-          Pruefsummen, Signatur, Quellcode und Lizenz
+          Prüfsummen, Signatur, Quellcode und Lizenz
         </h2>
         <div className="stack-sm">
           <p style={{ margin: 0 }}>
             Signierte Release-Archive werden erst nach abgeschlossener Lab-Verifikation
-            veroeffentlicht. Bis dahin bauen Sie den Runner direkt aus dem Repository und pruefen
-            die Artefakt-Pruefsummen lokal.
+            veröffentlicht. Bis dahin bauen Sie den Runner direkt aus dem Repository und prüfen
+            die Artefakt-Prüfsummen lokal.
           </p>
-          <pre className="code-block">
+          <pre className="code-block" tabIndex={0}>
             <code>{SOURCE_BUILD_CMD}</code>
           </pre>
-          <div className="table-scroll">
+          <div className="table-scroll" tabIndex={0}>
             <table className="data-table">
               <tbody>
                 <tr>
-                  <th>Integritaetspruefung</th>
+                  <th>Integritätsprüfung</th>
                   <td>
-                    Jedes Release-Artefakt wird mit <code>SHA256SUMS</code> und Signaturpruefung
-                    ausgeliefert. Keine ungeprueften Binaries ausfuehren.
+                    Jedes Release-Artefakt wird mit <code>SHA256SUMS</code> und Signaturprüfung
+                    ausgeliefert. Keine ungeprüften Binaries ausführen.
                   </td>
                 </tr>
                 <tr>
-                  <th>Quellcode und Unabhaengigkeit</th>
+                  <th>Quellcode und Unabhängigkeit</th>
                   <td>
-                    Oeffentliches Repository:{' '}
+                    Öffentliches Repository:{' '}
                     <a
                       href="https://github.com/ZerologCH/zerolog-migrate"
                       target="_blank"
@@ -162,8 +162,8 @@ export const DownloadHub: React.FC = () => {
                     >
                       https://github.com/ZerologCH/zerolog-migrate
                     </a>{' '}
-                    (<strong>MIT-Lizenz</strong>). Vollstaendig lokal ausfuehrbar ohne
-                    ZeroLog-Konto, ohne Cloud-Anbindung und ohne Telemetrie.
+                    (<strong>MIT-Lizenz</strong>). Vollständig lokal ausführbar ohne
+                    ZeroLog-Konto und ohne Telemetrie.
                   </td>
                 </tr>
                 <tr>
@@ -177,8 +177,8 @@ export const DownloadHub: React.FC = () => {
                     >
                       LICENSE
                     </a>{' '}
-                    und <code>docs/security/LICENSE-AND-SBOM.md</code>). Proprietaere Pakete wie
-                    VMware VDDK oder Windows-VirtIO-ISOs werden nicht gebuendelt.
+                    und <code>docs/security/LICENSE-AND-SBOM.md</code>). Proprietäre Pakete wie
+                    VMware VDDK oder Windows-VirtIO-ISOs werden nicht gebündelt.
                   </td>
                 </tr>
               </tbody>

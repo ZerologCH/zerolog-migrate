@@ -167,11 +167,11 @@ pub fn translate_ha(plan: &MigrationPlan, pve_major: u32) -> HaTranslation {
                     vm.stable_id.clone(),
                     "vm",
                     format!(
-                        "VM '{}' hat vSphere HA deaktiviert und erhaelt keine PVE-HA-Ressource.",
+                        "VM '{}' hat vSphere HA deaktiviert und erhält keine PVE-HA-Ressource.",
                         vm.name
                     ),
-                    "Restart-Prioritaet der VM ist 'Disabled'.",
-                    "Falls HA doch gewuenscht ist, die Prioritaet in der Quelle oder im Plan aendern.",
+                    "Restart-Priorität der VM ist 'Disabled'.",
+                    "Falls HA doch gewünscht ist, die Priorität in der Quelle oder im Plan ändern.",
                 ));
                 continue;
             }
@@ -229,8 +229,8 @@ pub fn translate_ha(plan: &MigrationPlan, pve_major: u32) -> HaTranslation {
                 "VM '{}' hat keine Ziel-VMID; die HA-Ressource kann nicht erzeugt werden.",
                 vm.name
             ),
-            "PVE-HA-Ressourcen werden ueber 'vm:<vmid>' adressiert.",
-            "Ziel-VMID zuweisen und die HA-Uebersetzung wiederholen.",
+            "PVE-HA-Ressourcen werden über 'vm:<vmid>' adressiert.",
+            "Ziel-VMID zuweisen und die HA-Übersetzung wiederholen.",
         ));
     }
     if explicit_prio_vms > 0
@@ -240,9 +240,9 @@ pub fn translate_ha(plan: &MigrationPlan, pve_major: u32) -> HaTranslation {
             MIG_HA_RESTART_PRIORITY,
             plan.plan_id.clone(),
             "plan",
-            "vSphere-Restart-Prioritaeten haben kein PVE-Aequivalent; sie stehen nur im Kommentar der HA-Ressource.",
-            "Proxmox HA startet Ressourcen ohne Prioritaetsstufen neu (Reihenfolge ueber Start-Order der VMs).",
-            "Start-Reihenfolge ueber 'start_order' bzw. Abhaengigkeiten im Plan abbilden.",
+            "vSphere-Restart-Prioritäten haben kein PVE-Äquivalent; sie stehen nur im Kommentar der HA-Ressource.",
+            "Proxmox HA startet Ressourcen ohne Prioritätsstufen neu (Reihenfolge über Start-Order der VMs).",
+            "Start-Reihenfolge über 'start_order' bzw. Abhängigkeiten im Plan abbilden.",
         ));
     }
     if isolation_seen && !resources.is_empty() {
@@ -250,9 +250,9 @@ pub fn translate_ha(plan: &MigrationPlan, pve_major: u32) -> HaTranslation {
             MIG_HA_ISOLATION_RESPONSE,
             plan.plan_id.clone(),
             "plan",
-            "vSphere-Isolation-Response entfaellt: Proxmox fenced isolierte Nodes immer per Watchdog.",
+            "vSphere-Isolation-Response entfällt: Proxmox fenced isolierte Nodes immer per Watchdog.",
             "Proxmox HA kennt keine konfigurierbare Isolationsreaktion pro VM.",
-            "Hardware- oder Software-Watchdog auf allen Nodes pruefen.",
+            "Hardware- oder Software-Watchdog auf allen Nodes prüfen.",
         ));
     }
 
@@ -296,11 +296,11 @@ pub fn translate_ha(plan: &MigrationPlan, pve_major: u32) -> HaTranslation {
                 r.rule_id.clone(),
                 "rule",
                 format!(
-                    "Regel '{}' verweist auf unbekannte oder nicht ausgewaehlte VMs: {}.",
+                    "Regel '{}' verweist auf unbekannte oder nicht ausgewählte VMs: {}.",
                     r.name,
                     unknown.join(", ")
                 ),
-                "Die VM-IDs sind nicht im Plan vorhanden oder nicht fuer die Migration ausgewaehlt.",
+                "Die VM-IDs sind nicht im Plan vorhanden oder nicht für die Migration ausgewählt.",
                 "Regel anpassen; die IDs werden ignoriert.",
             ));
         }
@@ -341,11 +341,11 @@ pub fn translate_ha(plan: &MigrationPlan, pve_major: u32) -> HaTranslation {
                                 r.rule_id.clone(),
                                 "rule",
                                 format!(
-                                    "Anti-Affinity '{}' ist auf PVE {pve_major} nur als Anfangsplatzierung umsetzbar: nach einem Failover koennen die VMs wieder auf demselben Node landen.",
+                                    "Anti-Affinity '{}' ist auf PVE {pve_major} nur als Anfangsplatzierung umsetzbar: nach einem Failover können die VMs wieder auf demselben Node landen.",
                                     r.name
                                 ),
-                                "Proxmox VE 7/8 kennt keine negative VM-VM-Affinity fuer HA; HA-Gruppen bevorzugen nur Nodes.",
-                                "Auf Proxmox VE 9 (HA-Regeln) aktualisieren oder die Platzierung nach Failovers manuell pruefen.",
+                                "Proxmox VE 7/8 kennt keine negative VM-VM-Affinity für HA; HA-Gruppen bevorzugen nur Nodes.",
+                                "Auf Proxmox VE 9 (HA-Regeln) aktualisieren oder die Platzierung nach Failovers manuell prüfen.",
                             ));
                             for (vm, sid) in &members {
                                 let gname_base = format!("{}-{}", r.rule_id, &sid[3..]);
@@ -361,7 +361,7 @@ pub fn translate_ha(plan: &MigrationPlan, pve_major: u32) -> HaTranslation {
                                     restricted: false,
                                     nofailback: false,
                                     comment: format!(
-                                        "ZeroLog Migrate: Anti-Affinity {} fuer {}",
+                                        "ZeroLog Migrate: Anti-Affinity {} für {}",
                                         r.name, vm.name
                                     ),
                                 });
@@ -408,11 +408,11 @@ pub fn translate_ha(plan: &MigrationPlan, pve_major: u32) -> HaTranslation {
                         r.rule_id.clone(),
                         "rule",
                         format!(
-                            "Quell-Host '{h}' der Regel '{}' hat kein Ziel-Node-Mapping und wird uebersprungen.",
+                            "Quell-Host '{h}' der Regel '{}' hat kein Ziel-Node-Mapping und wird übersprungen.",
                             r.name
                         ),
                         "In der HA-Richtlinie fehlt ein Eintrag in 'host_mapping'.",
-                        "Host-Mapping fuer den Quell-Host ergaenzen.",
+                        "Host-Mapping für den Quell-Host ergänzen.",
                     ));
                 }
                 if resolved.nodes.is_empty() {
@@ -436,7 +436,7 @@ pub fn translate_ha(plan: &MigrationPlan, pve_major: u32) -> HaTranslation {
                                 "Regel '{}' (Host-Anti-Affinity) kann nicht umgesetzt werden: es sind keine weiteren Ziel-Nodes bekannt.",
                                 r.name
                             ),
-                            "PVE-HA kennt keine Ausschluss-Regel; sie wird als Affinity auf die uebrigen Nodes ausgedrueckt.",
+                            "PVE-HA kennt keine Ausschluss-Regel; sie wird als Affinity auf die übrigen Nodes ausgedrückt.",
                             "Ziel-Nodes im Cluster-Planer oder Zielcluster erfassen.",
                         ));
                         continue;
@@ -446,12 +446,12 @@ pub fn translate_ha(plan: &MigrationPlan, pve_major: u32) -> HaTranslation {
                         r.rule_id.clone(),
                         "rule",
                         format!(
-                            "Host-Anti-Affinity '{}' wird als Node-Affinity auf die uebrigen Nodes ({}) umgesetzt.",
+                            "Host-Anti-Affinity '{}' wird als Node-Affinity auf die übrigen Nodes ({}) umgesetzt.",
                             r.name,
                             others.join(", ")
                         ),
-                        "Proxmox HA hat keine Ausschluss-Regel fuer Nodes.",
-                        "Beim Hinzufuegen neuer Nodes die Regel anpassen.",
+                        "Proxmox HA hat keine Ausschluss-Regel für Nodes.",
+                        "Beim Hinzufügen neuer Nodes die Regel anpassen.",
                     ));
                     others
                 };
@@ -572,7 +572,7 @@ fn group_conflict(rule: &PlacementRule, vm: &VmPlan, existing: &str) -> Diagnost
         rule.rule_id.clone(),
         "rule",
         format!(
-            "VM '{}' ist bereits in HA-Gruppe '{existing}'; Regel '{}' wird fuer diese VM nicht als Gruppe umgesetzt.",
+            "VM '{}' ist bereits in HA-Gruppe '{existing}'; Regel '{}' wird für diese VM nicht als Gruppe umgesetzt.",
             vm.name, rule.name
         ),
         "Proxmox VE 7/8 erlaubt pro HA-Ressource nur eine HA-Gruppe; die Regel mit der kleineren Regel-ID gewinnt.",
@@ -599,7 +599,7 @@ fn preferred_nodes(known: &[String], preferred: Option<&str>) -> Vec<(String, u3
 pub fn render_ha_script(t: &HaTranslation) -> String {
     let mut lines = vec![
         "#!/usr/bin/env bash".to_string(),
-        "# ZeroLog Migrate: HA-Konfiguration (Vorschau, nach der Migration pruefen und ausfuehren)"
+        "# ZeroLog Migrate: HA-Konfiguration (Vorschau, nach der Migration prüfen und ausführen)"
             .to_string(),
         format!(
             "# Ziel: Proxmox VE {} ({})",

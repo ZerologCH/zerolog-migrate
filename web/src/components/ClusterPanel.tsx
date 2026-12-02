@@ -21,7 +21,7 @@ interface ClusterPanelProps {
   busy: boolean;
   result: PlacementResult | null;
   resultStale: boolean;
-  /** Lokale Aenderung ohne WASM-Aufruf; Berechnung nur ueber die Schaltflaechen. */
+  /** Lokale Änderung ohne WASM-Aufruf; Berechnung nur über die Schaltflächen. */
   onPlanChange: (next: MigrationPlan) => void;
   onSolve: () => void;
   onApply: () => void;
@@ -48,9 +48,9 @@ export const UsageBar: React.FC<UsageBarProps> = ({
   capacityText,
 }) => {
   const pct = usagePercent(used, capacity);
-  const level = pct > 100 ? 'ueberbucht' : pct >= 90 ? 'knapp' : 'ok';
+  const level = pct > 100 ? 'überbucht' : pct >= 90 ? 'knapp' : 'ok';
   const fillClass =
-    level === 'ueberbucht'
+    level === 'überbucht'
       ? 'progress-fill progress-fill-error'
       : level === 'knapp'
         ? 'progress-fill progress-fill-warn'
@@ -70,14 +70,14 @@ export const UsageBar: React.FC<UsageBarProps> = ({
       </div>
       <span className="usage-text">
         {usedText} / {capacityText} ({pct} %)
-        {level === 'ueberbucht' ? ' - ueberbucht' : level === 'knapp' ? ' - knapp' : ''}
+        {level === 'überbucht' ? ' - überbucht' : level === 'knapp' ? ' - knapp' : ''}
       </span>
     </div>
   );
 };
 
 const NodeUsageTable: React.FC<{ nodes: NodeUsage[] }> = ({ nodes }) => (
-  <div className="table-scroll">
+  <div className="table-scroll" tabIndex={0}>
     <table className="data-table" data-testid="node-usage-table">
       <caption className="sr-only">Auslastung je Ziel-Node nach der Platzierung</caption>
       <thead>
@@ -163,26 +163,26 @@ export const NPlusOnePanel: React.FC<{
           className={r.satisfied ? 'badge badge-ok' : 'badge badge-error'}
           data-testid="nplus-status"
         >
-          {r.satisfied ? 'N+1 erfuellt' : 'N+1 nicht erfuellt'}
+          {r.satisfied ? 'N+1 erfüllt' : 'N+1 nicht erfüllt'}
         </span>
         <span className="muted">
-          Groesster Node: <strong className="mono">{r.largest_node ?? 'keiner'}</strong>
+          Grösster Node: <strong className="mono">{r.largest_node ?? 'keiner'}</strong>
         </span>
       </div>
       {!r.satisfied ? (
         <div className="alert alert-error" role="alert">
-          Fiele {r.largest_node ? `der Node ${r.largest_node}` : 'der groesste Node'} aus, reicht die
-          verbleibende Kapazitaet nicht fuer alle VMs. Negative Reserve bedeutet Unterdeckung.
+          Fiele {r.largest_node ? `der Node ${r.largest_node}` : 'der grösste Node'} aus, reicht die
+          verbleibende Kapazität nicht für alle VMs. Negative Reserve bedeutet Unterdeckung.
         </div>
       ) : null}
-      <div className="table-scroll">
+      <div className="table-scroll" tabIndex={0}>
         <table className="data-table" data-testid="nplus-headroom-table">
-          <caption className="sr-only">Reserve nach Ausfall des groessten Nodes</caption>
+          <caption className="sr-only">Reserve nach Ausfall des grössten Nodes</caption>
           <thead>
             <tr>
               <th scope="col">Ressource</th>
               <th scope="col">Bedarf</th>
-              <th scope="col">Kapazitaet ohne groessten Node</th>
+              <th scope="col">Kapazität ohne grössten Node</th>
               <th scope="col">Reserve</th>
               <th scope="col">Bewertung</th>
             </tr>
@@ -202,7 +202,7 @@ export const NPlusOnePanel: React.FC<{
       </div>
 
       <h4 className="section-heading">Ausfallsimulation je Node</h4>
-      <div className="table-scroll">
+      <div className="table-scroll" tabIndex={0}>
         <table className="data-table" data-testid="failure-simulation-table">
           <caption className="sr-only">Simulation des Ausfalls jedes einzelnen Nodes</caption>
           <thead>
@@ -253,7 +253,7 @@ export const ClusterPanel: React.FC<ClusterPanelProps> = ({
   }, [plan]);
 
   if (!plan) {
-    return <div className="empty-state">Bitte laden Sie zuerst ein Inventar unter Schritt 1.</div>;
+    return <div className="empty-state">Noch kein Inventar geladen. Importieren Sie es in Schritt 1 (Dateiimport).</div>;
   }
 
   const setConfig = (next: ClusterPlacementConfig) =>
@@ -320,11 +320,11 @@ export const ClusterPanel: React.FC<ClusterPanelProps> = ({
   const emptyNames = names.some((n) => n === '');
   const configProblem =
     !cfg || cfg.nodes.length === 0
-      ? 'Mindestens ein Ziel-Node ist noetig.'
+      ? 'Mindestens ein Ziel-Node ist nötig.'
       : emptyNames
         ? 'Jeder Node braucht einen Namen.'
         : duplicateNames.length > 0
-          ? `Node-Namen muessen eindeutig sein (doppelt: ${[...new Set(duplicateNames)].join(', ')}).`
+          ? `Node-Namen müssen eindeutig sein (doppelt: ${[...new Set(duplicateNames)].join(', ')}).`
           : null;
   const selectedCount = plan.vms.filter((v) => v.selected).length;
 
@@ -347,9 +347,9 @@ export const ClusterPanel: React.FC<ClusterPanelProps> = ({
         </div>
         <p className="muted" style={{ marginTop: 0 }}>
           Beschreiben Sie die Ziel-Nodes. Die Platzierung rechnet lokal im Browser und teilt die{' '}
-          {selectedCount} ausgewaehlten VMs unter Beachtung von Overcommit, Reserve und
-          Affinitaetsregeln auf die Nodes auf. Eingaben loesen keine Berechnung aus; starten Sie sie
-          mit einer der beiden Schaltflaechen.
+          {selectedCount} ausgewählten VMs unter Beachtung von Overcommit, Reserve und
+          Affinitätsregeln auf die Nodes auf. Eingaben lösen keine Berechnung aus; starten Sie sie
+          mit einer der beiden Schaltflächen.
         </p>
 
         {!cfg ? (
@@ -368,7 +368,7 @@ export const ClusterPanel: React.FC<ClusterPanelProps> = ({
           </div>
         ) : (
           <>
-            <div className="table-scroll">
+            <div className="table-scroll" tabIndex={0}>
               <table className="data-table" data-testid="cluster-node-table">
                 <caption className="sr-only">Ziel-Nodes des Proxmox-Clusters</caption>
                 <thead>
@@ -452,14 +452,14 @@ export const ClusterPanel: React.FC<ClusterPanelProps> = ({
                 </tbody>
               </table>
             </div>
-            <div style={{ marginTop: 8 }}>
+            <div style={{ marginTop: 16 }}>
               <button type="button" className="btn btn-sm" onClick={addNode} data-testid="add-node-btn">
-                Node hinzufuegen
+                Node hinzufügen
               </button>
             </div>
 
-            <h3 className="section-heading" style={{ marginTop: 16 }}>
-              Kapazitaetsmodell
+            <h3 className="section-heading" style={{ marginTop: 28 }}>
+              Kapazitätsmodell
             </h3>
             <div className="field-grid">
               <div className="field">
@@ -535,8 +535,8 @@ export const ClusterPanel: React.FC<ClusterPanelProps> = ({
                   value={cfg.strategy}
                   onChange={(e) => patchConfig({ strategy: e.target.value as PlacementStrategy })}
                 >
-                  <option value="balanced">Ausgewogen (gleichmaessig verteilen)</option>
-                  <option value="pack">Dicht packen (Nodes nacheinander fuellen)</option>
+                  <option value="balanced">Ausgewogen (gleichmässig verteilen)</option>
+                  <option value="pack">Dicht packen (Nodes nacheinander füllen)</option>
                 </select>
               </div>
             </div>
@@ -547,7 +547,7 @@ export const ClusterPanel: React.FC<ClusterPanelProps> = ({
                 onChange={(e) => patchConfig({ require_n_plus_one: e.target.checked })}
               />
               <span>
-                N+1 verlangen: Nach Ausfall des groessten Nodes muessen alle VMs weiter Platz haben.
+                N+1 verlangen: Nach Ausfall des grössten Nodes müssen alle VMs weiter Platz haben.
               </span>
             </label>
 
@@ -574,7 +574,7 @@ export const ClusterPanel: React.FC<ClusterPanelProps> = ({
                 onClick={onSolve}
                 data-testid="solve-placement-btn"
               >
-                Nur pruefen (Plan unveraendert)
+                Nur prüfen (Plan unverändert)
               </button>
               <button
                 type="button"
@@ -603,7 +603,7 @@ export const ClusterPanel: React.FC<ClusterPanelProps> = ({
               </span>
               {resultStale ? (
                 <span className="badge badge-warn" data-testid="placement-stale">
-                  Ergebnis veraltet: Eingaben wurden geaendert
+                  Ergebnis veraltet: Eingaben wurden geändert
                 </span>
               ) : null}
             </div>
@@ -613,7 +613,7 @@ export const ClusterPanel: React.FC<ClusterPanelProps> = ({
           <NodeUsageTable nodes={result.nodes} />
 
           <h4 className="section-heading" style={{ marginTop: 16 }}>
-            N+1-Pruefung
+            N+1-Prüfung
           </h4>
           <NPlusOnePanel result={result} vmNames={vmNames} />
 
@@ -622,7 +622,7 @@ export const ClusterPanel: React.FC<ClusterPanelProps> = ({
               <h4 className="section-heading" style={{ marginTop: 16 }}>
                 Nicht platzierte VMs ({result.unplaced.length})
               </h4>
-              <div className="table-scroll">
+              <div className="table-scroll" tabIndex={0}>
                 <table className="data-table" data-testid="unplaced-table">
                   <caption className="sr-only">VMs ohne passenden Ziel-Node</caption>
                   <thead>

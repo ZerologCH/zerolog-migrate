@@ -97,7 +97,7 @@ describe('UI components and safety invariants', () => {
     };
 
     render(<CapacitySummary capacity={cap} />);
-    expect(screen.getByText(/Kapazitaet ueberschritten/i)).toBeInTheDocument();
+    expect(screen.getByText(/Kapazität überschritten/i)).toBeInTheDocument();
     expect(screen.getByText(/Hinweis zu Thin-Provisioning/i)).toBeInTheDocument();
   });
 

@@ -58,7 +58,7 @@ export class OfflineAdapter {
     try {
       window.localStorage.setItem(OFFLINE_STORAGE_KEY, JSON.stringify(plan));
     } catch {
-      // Speicherlimit im Browser erreicht; In-Memory-Zustand bleibt gueltig.
+      // Speicherlimit im Browser erreicht; In-Memory-Zustand bleibt gültig.
     }
   }
 
@@ -102,7 +102,7 @@ export class OfflineAdapter {
     return { plan: enriched, validation };
   }
 
-  /** Reine Pruefung ohne Aenderung am Plan. */
+  /** Reine Prüfung ohne Änderung am Plan. */
   solvePlacement(plan: MigrationPlan): Promise<PlacementResult> {
     return this.core.solvePlacement(plan);
   }
@@ -135,7 +135,7 @@ export class OfflineAdapter {
     parseStats: ParseStats | null;
   }> {
     if (files.length === 0) {
-      throw new Error('Keine Datei ausgewaehlt.');
+      throw new Error('Keine Datei ausgewählt.');
     }
 
     const lowerNames = files.map((f) => f.name.toLowerCase());
@@ -169,12 +169,12 @@ export class OfflineAdapter {
         plan = await this.core.importPlan(raw);
       } else {
         throw new Error(
-          `Dateiformat "${file.name}" wird nicht unterstuetzt. Erlaubt sind RVTools XLSX, CSV, VMX oder Plan-JSON.`,
+          `Dateiformat "${file.name}" wird nicht unterstützt. Erlaubt sind RVTools XLSX, CSV, VMX oder Plan-JSON.`,
         );
       }
     } else {
       throw new Error(
-        'Mehrere Dateien koennen nur als RVTools-CSV-Buendel gemeinsam importiert werden (z.B. vInfo.csv, vDisk.csv, vNetwork.csv).',
+        'Mehrere Dateien können nur als RVTools-CSV-Bündel gemeinsam importiert werden (z.B. vInfo.csv, vDisk.csv, vNetwork.csv).',
       );
     }
 

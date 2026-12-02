@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, FileText, Upload } from 'lucide-react';
 import type { OfflineAdapter } from '../../adapters/OfflineAdapter';
 import { AffinityHaPanel } from '../../components/AffinityHaPanel';
 import { CapacitySummary } from '../../components/CapacitySummary';
@@ -34,15 +35,15 @@ interface OfflinePlannerProps {
 }
 
 const STEPS = [
-  { id: 'import', label: '1. Dateiimport' },
-  { id: 'inventory', label: '2. Inventar & Diagnose' },
-  { id: 'selection', label: '3. VM-Auswahl' },
-  { id: 'network', label: '4. Netzwerk-Mapping' },
-  { id: 'storage', label: '5. Storage-Mapping' },
-  { id: 'cluster', label: '6. Ziel-Cluster & N+1' },
-  { id: 'affinity', label: '7. Affinitaet & HA' },
-  { id: 'cutover', label: '8. Cutover & Wellen' },
-  { id: 'review', label: '9. Review & Export' },
+  { id: 'import', short: 'Dateiimport', label: 'Dateiimport' },
+  { id: 'inventory', short: 'Inventar', label: 'Inventar & Diagnose' },
+  { id: 'selection', short: 'Auswahl', label: 'VM-Auswahl' },
+  { id: 'network', short: 'Netzwerk', label: 'Netzwerk-Mapping' },
+  { id: 'storage', short: 'Storage', label: 'Storage-Mapping' },
+  { id: 'cluster', short: 'Cluster', label: 'Ziel-Cluster & N+1' },
+  { id: 'affinity', short: 'Affinität', label: 'Affinität & HA' },
+  { id: 'cutover', short: 'Cutover', label: 'Cutover & Wellen' },
+  { id: 'review', short: 'Export', label: 'Review & Export' },
 ] as const;
 
 type StepId = (typeof STEPS)[number]['id'];
@@ -195,7 +196,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
     adapter.clearLocalStorage();
     setLocalSaveEnabled(false);
     setHasLocalData(false);
-    setStatusMessage('Lokal gespeicherte Browser-Daten wurden vollstaendig geloescht.');
+    setStatusMessage('Lokal gespeicherte Browser-Daten wurden vollständig gelöscht.');
   };
 
   const handleAutoMap = async () => {
@@ -318,7 +319,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
       const result = await adapter.solvePlacement(plan);
       setPlacement({ result, sig: placementInputSignature(plan) });
       setStatusMessage(
-        `Platzierung geprueft: ${result.assignments.length} VMs passen, ${result.unplaced.length} nicht. Der Plan blieb unveraendert.`,
+        `Platzierung geprüft: ${result.assignments.length} VMs passen, ${result.unplaced.length} nicht. Der Plan blieb unverändert.`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -545,6 +546,45 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
     [plan],
   );
 
+  const stepIndex = Math.max(
+    0,
+    STEPS.findIndex((item) => item.id === step),
+  );
+
+  // Schrittwechsel per Pfeil, Leiste oder Weiter-Knopf; scrollt an den Anfang der Schritte,
+  // damit auf dem Telefon nicht mitten im neuen Schritt begonnen wird.
+  const goToStep = (idx: number) => {
+    const target = STEPS[Math.min(Math.max(idx, 0), STEPS.length - 1)]!;
+    setStep(target.id);
+  };
+
+  // Aktiven Schritt in der seitlich scrollbaren Leiste mittig halten (nur die Leiste, nicht die Seite).
+  useEffect(() => {
+    const tab = document.getElementById(`tab-${step}`);
+    const bar = tab?.parentElement;
+    if (!tab || !bar || bar.scrollWidth <= bar.clientWidth) return;
+    bar.scrollTo({ left: tab.offsetLeft - (bar.clientWidth - tab.clientWidth) / 2 });
+  }, [step]);
+
+  const handleStepKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const keys: Record<string, number> = {
+      ArrowRight: stepIndex + 1,
+      ArrowLeft: stepIndex - 1,
+      Home: 0,
+      End: STEPS.length - 1,
+    };
+    if (!(e.key in keys)) return;
+    e.preventDefault();
+    const target = STEPS[Math.min(Math.max(keys[e.key]!, 0), STEPS.length - 1)]!;
+    setStep(target.id);
+    document.getElementById(`tab-${target.id}`)?.focus();
+  };
+
+  const openFilePicker = () => {
+    if (!wasmReady || busy) return;
+    fileInputRef.current?.click();
+  };
+
   return (
     <div data-wasm-ready={wasmReady ? 'true' : 'false'}>
       {wasmError ? (
@@ -571,21 +611,57 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
         </div>
       ) : null}
 
-      <div className="step-bar" role="tablist" aria-label="Planungsschritte">
-        {STEPS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            id={`tab-${item.id}`}
-            aria-selected={step === item.id}
-            aria-controls={`panel-${item.id}`}
-            className="step-tab"
-            onClick={() => setStep(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
+      <div className="stepper">
+        <div className="stepper-mobile">
+          <div>
+            <span className="stepper-count">
+              Schritt {stepIndex + 1} von {STEPS.length}
+            </span>
+            <span className="stepper-current">{STEPS[stepIndex]!.label}</span>
+          </div>
+          <div className="stepper-arrows">
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => goToStep(stepIndex - 1)}
+              disabled={stepIndex === 0}
+              aria-label="Vorheriger Schritt"
+            >
+              <ChevronLeft className="icon" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => goToStep(stepIndex + 1)}
+              disabled={stepIndex === STEPS.length - 1}
+              aria-label="Nächster Schritt"
+            >
+              <ChevronRight className="icon" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+        <div className="step-bar" role="tablist" aria-label="Planungsschritte" onKeyDown={handleStepKey}>
+          {STEPS.map((item, idx) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              id={`tab-${item.id}`}
+              aria-selected={step === item.id}
+              aria-controls={`panel-${item.id}`}
+              tabIndex={step === item.id ? 0 : -1}
+              title={item.label}
+              aria-label={`${idx + 1}. ${item.label}`}
+              className="step-tab"
+              onClick={() => setStep(item.id)}
+            >
+              {/* Nummer per CSS (data-num), damit der sichtbare Text im Namen enthalten bleibt */}
+              <span className="step-label" data-num={idx + 1}>
+                {item.short}
+              </span>
+            </button>
+          ))}
+        </div>
       </div>
 
       {step === 'import' ? (
@@ -597,17 +673,42 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
         >
           <div className="panel">
             <div className="panel-header">
-              <h2 className="panel-title">Inventar lokal importieren</h2>
-              <span className="badge badge-ok">Keine Datei verlaesst den Browser</span>
+              <h2 className="panel-title">Inventar importieren</h2>
+              <span className="badge badge-ok">Keine Datei verlässt den Browser</span>
             </div>
-            <p className="muted" style={{ marginTop: 0 }}>
-              Unterstuetzte Formate: RVTools XLSX, RVTools CSV (einzeln oder mehrere Dateien wie
-              vInfo.csv, vDisk.csv, vNetwork.csv), VMware VMX und ZeroLog Migrate Plan-JSON (v1
-              oder v0.9).
-            </p>
 
+            <input
+              ref={fileInputRef}
+              id="offline-file-input"
+              data-testid="file-upload-input"
+              className="sr-only"
+              type="file"
+              multiple
+              tabIndex={-1}
+              aria-label="Inventardateien auswählen"
+              accept=".xlsx,.csv,.vmx,.json"
+              disabled={!wasmReady || busy}
+              onChange={(e) => {
+                // Erst kopieren, dann leeren: value='' leert die live FileList.
+                const picked = e.target.files ? Array.from(e.target.files) : [];
+                e.target.value = '';
+                if (picked.length > 0) {
+                  void handleFiles(picked);
+                }
+              }}
+            />
             <div
               className={`dropzone ${dragActive ? 'dropzone-active' : ''}`}
+              role="button"
+              tabIndex={0}
+              aria-disabled={!wasmReady || busy}
+              onClick={openFilePicker}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  openFilePicker();
+                }
+              }}
               onDragOver={(e) => {
                 e.preventDefault();
                 setDragActive(true);
@@ -621,33 +722,34 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                 }
               }}
             >
-              <label htmlFor="offline-file-input">
-                <strong>Dateien auswaehlen oder hier ablegen</strong>
-              </label>
-              <input
-                ref={fileInputRef}
-                id="offline-file-input"
-                data-testid="file-upload-input"
-                type="file"
-                multiple
-                accept=".xlsx,.csv,.vmx,.json"
-                disabled={!wasmReady || busy}
-                onChange={(e) => {
-                  if (e.target.files && e.target.files.length > 0) {
-                    void handleFiles(e.target.files);
-                  }
-                }}
-              />
+              <span className="dropzone-icon" aria-hidden="true">
+                <Upload className="icon-lg" />
+              </span>
+              <p className="dropzone-title" id="dropzone-title">{busy ? 'Wird verarbeitet …' : 'Inventar hinzufügen'}</p>
+              <p className="dropzone-sub" id="dropzone-sub">Dateien wählen oder hierhin ziehen</p>
+              <p className="dropzone-formats" id="dropzone-formats">
+                RVTools als XLSX oder CSV (auch vInfo.csv, vDisk.csv und vNetwork.csv gemeinsam),
+                VMware VMX oder ein ZeroLog-Migrate-Plan als JSON (v1 oder v0.9).
+              </p>
+              <span className="btn" aria-hidden="true">
+                <FileText className="icon" />
+                Dateien auswählen
+              </span>
+            </div>
+
+            <div className="card-actions">
               <div className="row-wrap">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={!wasmReady || busy}
-                  onClick={() => void handleLoadSample()}
-                  data-testid="load-sample-btn"
-                >
-                  {busy ? 'Wird verarbeitet...' : 'Beispielinventar laden'}
-                </button>
+                {plan ? (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={!wasmReady || busy}
+                    onClick={() => void handleLoadSample()}
+                    data-testid="load-sample-btn"
+                  >
+                    Beispielinventar laden
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="btn"
@@ -664,114 +766,32 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                     disabled={!wasmReady || busy}
                     onClick={() => void handleRestoreLocal()}
                   >
-                    Lokal gespeicherten Plan laden
-                  </button>
-                ) : null}
-                {plan ? (
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => setStep('inventory')}
-                  >
-                    Weiter zu Inventar & Diagnose
+                    Gespeicherten Plan laden
                   </button>
                 ) : null}
               </div>
-            </div>
-          </div>
-
-          <div className="panel">
-            <h3 className="section-heading">Migrationsmodus (Funktionsumfang)</h3>
-            <div className="stack-sm">
-              <label className="checkbox-row">
-                <input type="radio" name="offline-mode" value="cold" checked readOnly />
-                <span>
-                  <strong>Cold-Migration (aktiv)</strong>: Quelle wird sauber heruntergefahren,
-                  ueber HttpNfcLease exportiert, optional gesichert, konvertiert und auf Proxmox VE
-                  importiert.
-                </span>
-              </label>
-              <label className="checkbox-row muted" data-testid="warm-mode-option">
-                <input
-                  type="radio"
-                  name="offline-mode"
-                  value="warm"
-                  disabled
-                  aria-describedby="warm-mode-reason"
-                />
-                <span>
-                  <strong>Warm-Migration (deaktiviert)</strong>:{' '}
-                  <span id="warm-mode-reason">
-                    Nicht verfuegbar im Cold-MVP. Erfordert externes VMware VDDK/CBT-Plugin.
-                  </span>
-                </span>
-              </label>
-            </div>
-          </div>
-
-          <div className="panel" data-testid="planner-scope-summary">
-            <div className="panel-header">
-              <h3 className="section-heading" style={{ margin: 0 }}>
-                Getesteter Umfang, Grenzen und Backup vor Migration
-              </h3>
-              {onOpenCompatibility ? (
+              {plan ? (
+                <button type="button" className="btn btn-primary" onClick={() => setStep('inventory')}>
+                  Weiter zu Inventar & Diagnose
+                </button>
+              ) : (
                 <button
                   type="button"
-                  className="btn btn-sm"
-                  onClick={onOpenCompatibility}
-                  data-testid="open-compatibility-btn"
+                  className="btn btn-primary"
+                  disabled={!wasmReady || busy}
+                  onClick={() => void handleLoadSample()}
+                  data-testid="load-sample-btn"
                 >
-                  Kompatibilitaet, Grenzen & Rollback
+                  {busy ? 'Wird verarbeitet …' : 'Beispielinventar laden'}
                 </button>
-              ) : null}
-            </div>
-            <p className="muted" style={{ marginTop: 0 }}>
-              Zweistufiger Ablauf statt blindem One-Click: Planung und Validierung laufen lokal im
-              Browser; Backup, Konvertierung (VMDK zu qcow2/raw) und Import fuehrt der lokale
-              Runner auf Ihrer Infrastruktur aus. Lab-verifiziert: ESXi 6.7 U3 / 7.0 U3 / 8.0 U3
-              nach Proxmox VE 7.4 / 8.4 / 9.3.1 (Directory und LVM-thin, Alpine Linux 3.21). Vor
-              jeder Migration unabhaengiges Backup anlegen und Snapshots, Verschluesselung, vTPM,
-              Secure Boot sowie VirtIO-Treiber pruefen.
-            </p>
-          </div>
-
-          <div className="panel">
-            <h3 className="section-heading">Lokale Browser-Speicherung (Standard: aus)</h3>
-            <div className="stack-sm">
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={localSaveEnabled}
-                  onChange={(e) => handleToggleLocalSave(e.target.checked)}
-                  data-testid="local-save-toggle"
-                />
-                <span>
-                  Plan lokal im Browser (localStorage) zwischenspeichern. Standardmaessig bleiben
-                  alle Daten ausschliesslich im Arbeitsspeicher und werden beim Schliessen des Tabs
-                  verworfen.
-                </span>
-              </label>
-              <div className="row-wrap">
-                <button
-                  type="button"
-                  className="btn btn-danger btn-sm"
-                  onClick={handleClearLocalStorage}
-                  disabled={!hasLocalData && !localSaveEnabled}
-                  data-testid="clear-local-storage-btn"
-                >
-                  Lokal gespeicherte Daten loeschen
-                </button>
-                <span className="muted" style={{ fontSize: 12 }}>
-                  Status: {hasLocalData ? 'Daten in localStorage vorhanden' : 'Kein lokaler Speicher belegt'}
-                </span>
-              </div>
+              )}
             </div>
           </div>
 
           {parseStats ? (
             <div className="panel" data-testid="parse-stats">
               <h3 className="section-heading">Import-Statistik</h3>
-              <div className="summary-strip">
+              <div className="summary-strip" style={{ marginBottom: 0 }}>
                 <div className="summary-cell">
                   <span className="summary-label">Format</span>
                   <span className="summary-value mono">{parseStats.format}</span>
@@ -795,6 +815,106 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
               </div>
             </div>
           ) : null}
+
+          <div className="panel">
+            <h3 className="section-heading" id="mode-heading">
+              Migrationsmodus
+            </h3>
+            <div className="option-grid" role="radiogroup" aria-labelledby="mode-heading">
+              <label className="option-card">
+                <input type="radio" name="offline-mode" value="cold" checked readOnly />
+                <span>
+                  <span className="option-title">
+                    Cold-Migration <span className="badge badge-ok">Aktiv</span>
+                  </span>
+                  <span className="option-text">
+                    Die Quell-VM wird sauber heruntergefahren, über HttpNfcLease exportiert, auf
+                    Wunsch gesichert, konvertiert und in Proxmox VE importiert.
+                  </span>
+                </span>
+              </label>
+              <label className="option-card" data-testid="warm-mode-option">
+                <input
+                  type="radio"
+                  name="offline-mode"
+                  value="warm"
+                  disabled
+                  aria-describedby="warm-mode-reason"
+                />
+                <span>
+                  <span className="option-title">
+                    Warm-Migration <span className="badge">Nicht verfügbar</span>
+                  </span>
+                  <span className="option-text" id="warm-mode-reason">
+                    Gehört nicht zum Cold-MVP und braucht das externe VMware-Plugin VDDK/CBT.
+                  </span>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div className="two-col">
+            <div className="panel" data-testid="planner-scope-summary">
+              <h3 className="section-heading">Getesteter Umfang und Backup</h3>
+              <ul className="plain-list text-sm">
+                <li>
+                  Planung und Prüfung laufen im Browser. Backup, Konvertierung (VMDK zu qcow2 oder
+                  raw) und Import übernimmt der lokale Runner auf Ihrer Infrastruktur.
+                </li>
+                <li>
+                  Im Lab geprüft: ESXi 6.7 U3, 7.0 U3 und 8.0 U3 nach Proxmox VE 7.4, 8.4 und
+                  9.3.1, auf Directory und LVM-thin, mit Alpine Linux 3.21.
+                </li>
+                <li>
+                  Vor jeder Migration ein eigenes Backup anlegen und Snapshots, Verschlüsselung,
+                  vTPM, Secure Boot sowie VirtIO-Treiber prüfen.
+                </li>
+              </ul>
+              {onOpenCompatibility ? (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ marginTop: 16 }}
+                  onClick={onOpenCompatibility}
+                  data-testid="open-compatibility-btn"
+                >
+                  Kompatibilität, Grenzen & Rollback
+                </button>
+              ) : null}
+            </div>
+
+            <div className="panel">
+              <h3 className="section-heading">Speicherung im Browser</h3>
+              <div className="stack-md">
+                <label className="checkbox-row text-sm">
+                  <input
+                    type="checkbox"
+                    checked={localSaveEnabled}
+                    onChange={(e) => handleToggleLocalSave(e.target.checked)}
+                    data-testid="local-save-toggle"
+                  />
+                  <span>
+                    Plan im Browser (localStorage) zwischenspeichern. Ohne Häkchen bleiben alle
+                    Daten im Arbeitsspeicher und sind weg, sobald Sie den Tab schliessen.
+                  </span>
+                </label>
+                <div className="row-wrap">
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={handleClearLocalStorage}
+                    disabled={!hasLocalData && !localSaveEnabled}
+                    data-testid="clear-local-storage-btn"
+                  >
+                    Gespeicherte Daten löschen
+                  </button>
+                  <span className="muted" style={{ fontSize: 12 }}>
+                    {hasLocalData ? 'Im localStorage liegt ein Plan.' : 'Im localStorage liegt nichts.'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
         </section>
       ) : null}
 
@@ -829,14 +949,14 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
 
               <div className="panel">
                 <h2 className="panel-title" style={{ marginBottom: 10 }}>
-                  Diagnose und Risikopruefung
+                  Diagnose und Risikoprüfung
                 </h2>
                 <DiagnosticList diagnostics={combinedDiagnostics} />
               </div>
 
               <div className="panel">
                 <h2 className="panel-title" style={{ marginBottom: 10 }}>
-                  Kapazitaetsuebersicht
+                  Kapazitätsübersicht
                 </h2>
                 <CapacitySummary capacity={validation?.capacity ?? null} />
               </div>
@@ -853,7 +973,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
           className="stack-md"
         >
           {!plan ? (
-            <div className="empty-state">Bitte laden Sie zuerst ein Inventar unter Schritt 1.</div>
+            <div className="empty-state">Noch kein Inventar geladen. Importieren Sie es in Schritt 1 (Dateiimport).</div>
           ) : (
             <div className="panel">
               <div className="panel-header">
@@ -909,7 +1029,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
           className="stack-md"
         >
           {!plan ? (
-            <div className="empty-state">Bitte laden Sie zuerst ein Inventar unter Schritt 1.</div>
+            <div className="empty-state">Noch kein Inventar geladen. Importieren Sie es in Schritt 1 (Dateiimport).</div>
           ) : (
             <div className="panel">
               <div className="panel-header">
@@ -922,7 +1042,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                     onClick={() => void handleAutoMap()}
                     data-testid="auto-map-network-btn"
                   >
-                    Auto-Mapping ausfuehren
+                    Auto-Mapping ausführen
                   </button>
                 </div>
               </div>
@@ -931,14 +1051,14 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                 <div className="alert alert-warn" role="alert">
                   <strong>Warnung Management-Bridge:</strong>{' '}
                   {mappedManagementWarnings.map((m) => `${m.source_name} -> ${m.target_bridge}`).join(', ')}{' '}
-                  zeigt auf eine Management-Bridge. Weisen Sie produktiven VM-Verkehr moeglichst einer
+                  zeigt auf eine Management-Bridge. Weisen Sie produktiven VM-Verkehr möglichst einer
                   dedizierten VM-Bridge oder VLAN-Bridge zu.
                 </div>
               ) : null}
 
               <div className="toolbar">
                 <div className="field" style={{ flex: '0 1 200px' }}>
-                  <label htmlFor="new-bridge-input">Ziel-Bridge hinzufuegen</label>
+                  <label htmlFor="new-bridge-input">Ziel-Bridge hinzufügen</label>
                   <input
                     id="new-bridge-input"
                     className="input mono"
@@ -952,7 +1072,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                   style={{ alignSelf: 'flex-end' }}
                   onClick={addTargetBridge}
                 >
-                  Bridge ergaenzen
+                  Bridge ergänzen
                 </button>
               </div>
 
@@ -962,7 +1082,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                   automatisch zuzuordnen.
                 </div>
               ) : (
-                <div className="table-scroll">
+                <div className="table-scroll" tabIndex={0}>
                   <table className="data-table">
                     <thead>
                       <tr>
@@ -971,7 +1091,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                         <th>VLAN-Modus</th>
                         <th>VLAN-ID</th>
                         <th>MTU</th>
-                        <th>Herkunft / Begruendung</th>
+                        <th>Herkunft / Begründung</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -984,7 +1104,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                           <td>
                             <select
                               className="select mono"
-                              aria-label={`Ziel-Bridge fuer ${m.source_name}`}
+                              aria-label={`Ziel-Bridge für ${m.source_name}`}
                               value={m.target_bridge}
                               onChange={(e) =>
                                 updateNetworkMapping(idx, { target_bridge: e.target.value })
@@ -1009,7 +1129,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                           <td>
                             <select
                               className="select"
-                              aria-label={`VLAN-Modus fuer ${m.source_name}`}
+                              aria-label={`VLAN-Modus für ${m.source_name}`}
                               value={m.vlan_mode}
                               onChange={(e) =>
                                 updateNetworkMapping(idx, {
@@ -1030,7 +1150,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                               max={4094}
                               className="input num"
                               style={{ width: 90 }}
-                              aria-label={`VLAN-ID fuer ${m.source_name}`}
+                              aria-label={`VLAN-ID für ${m.source_name}`}
                               value={m.target_vlan_id ?? ''}
                               onChange={(e) => {
                                 const v = e.target.value.trim();
@@ -1047,7 +1167,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                               max={9216}
                               className="input num"
                               style={{ width: 90 }}
-                              aria-label={`MTU fuer ${m.source_name}`}
+                              aria-label={`MTU für ${m.source_name}`}
                               value={m.mtu ?? ''}
                               onChange={(e) => {
                                 const v = e.target.value.trim();
@@ -1086,7 +1206,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
           className="stack-md"
         >
           {!plan ? (
-            <div className="empty-state">Bitte laden Sie zuerst ein Inventar unter Schritt 1.</div>
+            <div className="empty-state">Noch kein Inventar geladen. Importieren Sie es in Schritt 1 (Dateiimport).</div>
           ) : (
             <>
               <div className="panel">
@@ -1099,13 +1219,13 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                     onClick={() => void handleAutoMap()}
                     data-testid="auto-map-storage-btn"
                   >
-                    Auto-Mapping ausfuehren
+                    Auto-Mapping ausführen
                   </button>
                 </div>
 
                 <div className="toolbar">
                   <div className="field" style={{ flex: '0 1 200px' }}>
-                    <label htmlFor="new-storage-input">Ziel-Storage hinzufuegen</label>
+                    <label htmlFor="new-storage-input">Ziel-Storage hinzufügen</label>
                     <input
                       id="new-storage-input"
                       className="input mono"
@@ -1119,7 +1239,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                     style={{ alignSelf: 'flex-end' }}
                     onClick={addTargetStorage}
                   >
-                    Storage ergaenzen
+                    Storage ergänzen
                   </button>
                 </div>
 
@@ -1129,14 +1249,14 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                     zuzuordnen.
                   </div>
                 ) : (
-                  <div className="table-scroll">
+                  <div className="table-scroll" tabIndex={0}>
                     <table className="data-table">
                       <thead>
                         <tr>
                           <th>Quell-Datastore</th>
                           <th>Ziel-Storage</th>
                           <th>Disk-Format</th>
-                          <th>Herkunft / Begruendung</th>
+                          <th>Herkunft / Begründung</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1149,7 +1269,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                             <td>
                               <select
                                 className="select mono"
-                                aria-label={`Ziel-Storage fuer ${m.source_name}`}
+                                aria-label={`Ziel-Storage für ${m.source_name}`}
                                 value={m.target_storage_id}
                                 onChange={(e) =>
                                   updateStorageMapping(idx, { target_storage_id: e.target.value })
@@ -1170,7 +1290,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
                             <td>
                               <select
                                 className="select mono"
-                                aria-label={`Disk-Format fuer ${m.source_name}`}
+                                aria-label={`Disk-Format für ${m.source_name}`}
                                 value={m.target_format ?? ''}
                                 onChange={(e) =>
                                   updateStorageMapping(idx, {
@@ -1203,7 +1323,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
 
               <div className="panel">
                 <h2 className="panel-title" style={{ marginBottom: 10 }}>
-                  Kapazitaetspruefung nach Mapping
+                  Kapazitätsprüfung nach Mapping
                 </h2>
                 <CapacitySummary capacity={validation?.capacity ?? null} />
               </div>
@@ -1280,7 +1400,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
           className="stack-md"
         >
           {!plan ? (
-            <div className="empty-state">Bitte laden Sie zuerst ein Inventar unter Schritt 1.</div>
+            <div className="empty-state">Noch kein Inventar geladen. Importieren Sie es in Schritt 1 (Dateiimport).</div>
           ) : (
             <>
               <div className="panel">
@@ -1351,7 +1471,7 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
 
                 <div className="field">
                   <label htmlFor="current-interfaces-input">
-                    Bestehende /etc/network/interfaces (optional fuer Unified Diff)
+                    Bestehende /etc/network/interfaces (optional für Unified Diff)
                   </label>
                   <textarea
                     id="current-interfaces-input"
@@ -1377,13 +1497,28 @@ export const OfflinePlanner: React.FC<OfflinePlannerProps> = ({
 
               <div className="panel">
                 <h2 className="panel-title" style={{ marginBottom: 10 }}>
-                  Aktuelle Diagnose vor Uebergabe an den Runner
+                  Aktuelle Diagnose vor Übergabe an den Runner
                 </h2>
                 <DiagnosticList diagnostics={combinedDiagnostics} />
               </div>
             </>
           )}
         </section>
+      ) : null}
+
+      {stepIndex > 0 ? (
+        <div className="step-nav">
+          <button type="button" className="btn" onClick={() => goToStep(stepIndex - 1)}>
+            <ChevronLeft className="icon" aria-hidden="true" />
+            {STEPS[stepIndex - 1]!.label}
+          </button>
+          {stepIndex < STEPS.length - 1 ? (
+            <button type="button" className="btn btn-primary" onClick={() => goToStep(stepIndex + 1)}>
+              Weiter zu {STEPS[stepIndex + 1]!.label}
+              <ChevronRight className="icon" aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

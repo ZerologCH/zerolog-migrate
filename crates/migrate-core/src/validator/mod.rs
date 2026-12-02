@@ -45,9 +45,9 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
             MIG_PLAN_NO_SELECTED_VMS,
             plan.plan_id.clone(),
             "plan",
-            "Keine VMs fuer die Migration ausgewaehlt.",
-            "Alle VMs im Plan sind abwaehlt oder das Inventar ist leer.",
-            "Mindestens eine VM auswaehlen, um Zielkapazitaet und Konfigurationsvorschau zu pruefen.",
+            "Keine VMs für die Migration ausgewählt.",
+            "Alle VMs im Plan sind abwählt oder das Inventar ist leer.",
+            "Mindestens eine VM auswählen, um Zielkapazität und Konfigurationsvorschau zu prüfen.",
         ));
     }
 
@@ -121,11 +121,11 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
                         vm.stable_id.clone(),
                         "vm",
                         format!(
-                            "Ziel-Node '{}' fuer VM '{}' ist offline.",
+                            "Ziel-Node '{}' für VM '{}' ist offline.",
                             node.name, vm.name
                         ),
                         "Der zugewiesene Proxmox-Node ist laut Inventar nicht online.",
-                        "Einen aktiven Ziel-Node waehlen oder den Cluster-Zustand wiederherstellen.",
+                        "Einen aktiven Ziel-Node wählen oder den Cluster-Zustand wiederherstellen.",
                     ));
                 }
                 *node_vm_counts.entry(node.node_id.clone()).or_insert(0) += 1;
@@ -137,11 +137,11 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
                     vm.stable_id.clone(),
                     "vm",
                     format!(
-                        "Ziel-Node '{target_node_id}' fuer VM '{}' existiert nicht im Ziel-Inventar.",
+                        "Ziel-Node '{target_node_id}' für VM '{}' existiert nicht im Ziel-Inventar.",
                         vm.name
                     ),
-                    "Der konfigurierte Node ist nicht in target.nodes aufgefuehrt.",
-                    "Gueltigen Proxmox-Node im Zielcluster zuweisen.",
+                    "Der konfigurierte Node ist nicht in target.nodes aufgeführt.",
+                    "Gültigen Proxmox-Node im Zielcluster zuweisen.",
                 ));
             }
         } else {
@@ -150,8 +150,8 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
                 vm.stable_id.clone(),
                 "vm",
                 format!("VM '{}' hat keinen zugewiesenen Ziel-Node.", vm.name),
-                "Ohne Ziel-Node koennen weder Node-Kapazitaet noch lokale Storages geprueft werden.",
-                "Ziel-Node fuer diese VM festlegen.",
+                "Ohne Ziel-Node können weder Node-Kapazität noch lokale Storages geprüft werden.",
+                "Ziel-Node für diese VM festlegen.",
             ));
         }
 
@@ -162,7 +162,7 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
                     MIG_VM_VMID_INVALID,
                     vm.stable_id.clone(),
                     "vm",
-                    format!("Ungueltige Ziel-VMID {vmid} fuer VM '{}'.", vm.name),
+                    format!("Ungültige Ziel-VMID {vmid} für VM '{}'.", vm.name),
                     "Proxmox VE erlaubt VMIDs ausschliesslich zwischen 100 und 999999999.",
                     "Eine freie VMID ab 100 zuweisen.",
                 ));
@@ -172,11 +172,11 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
                     vm.stable_id.clone(),
                     "vm",
                     format!(
-                        "Ziel-VMID {vmid} fuer VM '{}' kollidiert mit bestehender VM auf Node '{existing_node}'.",
+                        "Ziel-VMID {vmid} für VM '{}' kollidiert mit bestehender VM auf Node '{existing_node}'.",
                         vm.name
                     ),
-                    "Bestehende Ziel-VMs werden niemals ueberschrieben.",
-                    "Eine noch nicht vergebene VMID waehlen.",
+                    "Bestehende Ziel-VMs werden niemals überschrieben.",
+                    "Eine noch nicht vergebene VMID wählen.",
                 ));
             } else if let Some(other_vm) = assigned_vmids.insert(vmid, vm.stable_id.clone()) {
                 diags.push(diagnostics::blocker(
@@ -184,11 +184,11 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
                     vm.stable_id.clone(),
                     "vm",
                     format!(
-                        "Doppelte Ziel-VMID {vmid} fuer VM '{}' (bereits vergeben an '{other_vm}').",
+                        "Doppelte Ziel-VMID {vmid} für VM '{}' (bereits vergeben an '{other_vm}').",
                         vm.name
                     ),
-                    "Zwei ausgewaehlte VMs im selben Migrationsplan teilen sich dieselbe VMID.",
-                    "Fuer jede ausgewaehlte VM eine eindeutige VMID festlegen.",
+                    "Zwei ausgewählte VMs im selben Migrationsplan teilen sich dieselbe VMID.",
+                    "Für jede ausgewählte VM eine eindeutige VMID festlegen.",
                 ));
             }
         }
@@ -205,11 +205,11 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
                     format!("{}:{}", vm.stable_id, disk.device_key),
                     "disk",
                     format!(
-                        "Virtuelle Groesse der Disk '{}' (VM '{}') ist unbekannt.",
+                        "Virtuelle Grösse der Disk '{}' (VM '{}') ist unbekannt.",
                         disk.device_key, vm.name
                     ),
-                    "Die Importquelle (z.B. .vmx) liefert keine verlaessliche Byte-Groesse; unbekannte Groessen werden nicht auf 0 gesetzt.",
-                    "Inventar per RVTools oder Live-Discovery ergaenzen, um belastbare Storage-Kapazitaeten zu berechnen.",
+                    "Die Importquelle (z.B. .vmx) liefert keine verlässliche Byte-Grösse; unbekannte Grössen werden nicht auf 0 gesetzt.",
+                    "Inventar per RVTools oder Live-Discovery ergänzen, um belastbare Storage-Kapazitäten zu berechnen.",
                 ));
             }
 
@@ -258,7 +258,7 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
                     format!("{}:{}", vm.stable_id, disk.device_key),
                     "disk",
                     format!(
-                        "Kein Ziel-Storage fuer Disk '{}' (VM '{}') zugeordnet.",
+                        "Kein Ziel-Storage für Disk '{}' (VM '{}') zugeordnet.",
                         disk.device_key, vm.name
                     ),
                     "Weder ein passendes Datastore-Mapping noch ein Disk-Override existiert.",
@@ -285,7 +285,7 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
                                 "MAC-Adresse '{mac}' (VM '{}') kollidiert mit bestehender VM auf Node '{node_id}'.",
                                 vm.name
                             ),
-                            "Bei mac_policy='preserve' wuerde eine doppelte MAC-Adresse im Zielnetz entstehen.",
+                            "Bei mac_policy='preserve' würde eine doppelte MAC-Adresse im Zielnetz entstehen.",
                             "Entweder mac_policy auf 'regenerate' stellen oder Konflikt im Zielcluster bereinigen.",
                         ));
                     } else if let Some(other) = assigned_macs
@@ -296,11 +296,11 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
                             format!("{}:{}", vm.stable_id, nic.device_key),
                             "nic",
                             format!(
-                                "Doppelte MAC-Adresse '{mac}' in ausgewaehlten VMs ('{}' und '{other}').",
+                                "Doppelte MAC-Adresse '{mac}' in ausgewählten VMs ('{}' und '{other}').",
                                 vm.name
                             ),
-                            "Zwei ausgewaehlte NICs verwenden dieselbe MAC-Adresse bei mac_policy='preserve'.",
-                            "MAC-Konflikt in der Quelle pruefen oder mac_policy='regenerate' verwenden.",
+                            "Zwei ausgewählte NICs verwenden dieselbe MAC-Adresse bei mac_policy='preserve'.",
+                            "MAC-Konflikt in der Quelle prüfen oder mac_policy='regenerate' verwenden.",
                         ));
                     }
                 }
@@ -325,13 +325,13 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
                 node.node_id.clone(),
                 "node",
                 format!(
-                    "RAM-Kapazitaet auf Ziel-Node '{}' reicht nicht aus ({} MiB benoetigt, {} MiB verfuegbar).",
+                    "RAM-Kapazität auf Ziel-Node '{}' reicht nicht aus ({} MiB benötigt, {} MiB verfügbar).",
                     node.name,
                     req_mem / (1024 * 1024),
                     ram_budget.unwrap_or(0) / (1024 * 1024)
                 ),
-                "Die Summe des RAM aller diesem Node zugewiesenen VMs ueberschreitet den freien Arbeitsspeicher.",
-                "VMs auf weitere Nodes verteilen, nicht benoetigte VMs abwaehlen oder Node-RAM erweitern.",
+                "Die Summe des RAM aller diesem Node zugewiesenen VMs überschreitet den freien Arbeitsspeicher.",
+                "VMs auf weitere Nodes verteilen, nicht benötigte VMs abwählen oder Node-RAM erweitern.",
             ));
         }
 
@@ -346,11 +346,11 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
                     node.node_id.clone(),
                     "node",
                     format!(
-                        "Hohe vCPU-Ueberbuchung auf Node '{}' ({ratio:.1}:1 bei {req_vcpus} vCPUs).",
+                        "Hohe vCPU-Überbuchung auf Node '{}' ({ratio:.1}:1 bei {req_vcpus} vCPUs).",
                         node.name
                     ),
-                    "Das Verhaeltnis aus zugewiesenen vCPUs zu physischen Kernen ueberschreitet 4:1.",
-                    "Workload-Verteilung pruefen und VMs gleichmaessiger auf Cluster-Nodes aufteilen.",
+                    "Das Verhältnis aus zugewiesenen vCPUs zu physischen Kernen überschreitet 4:1.",
+                    "Workload-Verteilung prüfen und VMs gleichmässiger auf Cluster-Nodes aufteilen.",
                 ));
             }
         }
@@ -432,13 +432,13 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
                             storage.storage_id.clone(),
                             "storage",
                             format!(
-                                "Ziel-Storage '{}' hat nicht genuegend freien Platz (benoetigt: {:.1} GB inkl. {}% Reserve und Overhead, verfuegbar: {:.1} GB).",
+                                "Ziel-Storage '{}' hat nicht genügend freien Platz (benötigt: {:.1} GB inkl. {}% Reserve und Overhead, verfügbar: {:.1} GB).",
                                 storage.storage_id,
                                 total_required_bytes as f64 / 1_000_000_000.0,
                                 reserve_pct,
                                 avail as f64 / 1_000_000_000.0
                             ),
-                            "Worst-Case-Diskbedarf plus Staging-, Konvertierungs-, Backup-Overhead und konfigurierte Reserve ueberschreiten die real verfuegbaren Bytes.",
+                            "Worst-Case-Diskbedarf plus Staging-, Konvertierungs-, Backup-Overhead und konfigurierte Reserve überschreiten die real verfügbaren Bytes.",
                             "VMs auf weitere Storages verteilen, ungenutzte Daten bereinigen, Staging auslagern oder Ziel-Storage erweitern.",
                         ));
                     } else if storage.thin_provisioned == Some(true)
@@ -450,13 +450,13 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
                             storage.storage_id.clone(),
                             "storage",
                             format!(
-                                "Thin-Provisioning-Ueberbuchung auf Storage '{}' (virtuell {:.1} GB > verfuegbar {:.1} GB, aktuell belegt {:.1} GB).",
+                                "Thin-Provisioning-Überbuchung auf Storage '{}' (virtuell {:.1} GB > verfügbar {:.1} GB, aktuell belegt {:.1} GB).",
                                 storage.storage_id,
                                 acc.virtual_bytes as f64 / 1_000_000_000.0,
                                 avail as f64 / 1_000_000_000.0,
                                 acc.actual_used_bytes as f64 / 1_000_000_000.0
                             ),
-                            "Bei vollstaendigem Wachstum aller Thin-Disks reicht die physische Kapazitaet nicht aus.",
+                            "Bei vollständigem Wachstum aller Thin-Disks reicht die physische Kapazität nicht aus.",
                             "Wachstumsreserve planen und Speicher-Monitoring auf dem Proxmox-Storage sicherstellen.",
                         ));
                     }
@@ -467,11 +467,11 @@ pub fn validate_plan(plan: &MigrationPlan) -> ValidationResult {
                         storage.storage_id.clone(),
                         "storage",
                         format!(
-                            "Verfuegbare Kapazitaet fuer Ziel-Storage '{}' ist unbekannt.",
+                            "Verfügbare Kapazität für Ziel-Storage '{}' ist unbekannt.",
                             storage.storage_id
                         ),
-                        "Das Ziel-Inventar enthaelt keinen Wert fuer available_bytes.",
-                        "Aktuelle freie Kapazitaet am Proxmox-Cluster auslesen und im Ziel-Inventar hinterlegen.",
+                        "Das Ziel-Inventar enthält keinen Wert für available_bytes.",
+                        "Aktuelle freie Kapazität am Proxmox-Cluster auslesen und im Ziel-Inventar hinterlegen.",
                     ));
                 }
             }
@@ -550,8 +550,8 @@ fn validate_plan_settings_and_source(plan: &MigrationPlan, diags: &mut Vec<Diagn
                 .clone()
                 .unwrap_or_else(|| "target-cluster".to_string()),
             "cluster",
-            "Proxmox-Zielcluster hat kein gueltiges Quorum.",
-            "Ohne Quorum sind Schreiboperationen auf /etc/pve blockiert oder fuehren zu inkonsistenten Zustaenden.",
+            "Proxmox-Zielcluster hat kein gültiges Quorum.",
+            "Ohne Quorum sind Schreiboperationen auf /etc/pve blockiert oder führen zu inkonsistenten Zuständen.",
             "Cluster-Quorum auf allen Proxmox-Nodes vor Beginn der Migration wiederherstellen.",
         ));
     }
@@ -568,9 +568,9 @@ fn validate_plan_settings_and_source(plan: &MigrationPlan, diags: &mut Vec<Diagn
             MIG_PLAN_INVALID_SETTINGS,
             plan.plan_id.clone(),
             "plan",
-            "Ausfuehrungsparameter liegen ausserhalb der zulaessigen Sicherheitsgrenzen.",
-            "Reserve muss zwischen 5% und 50%, Parallelitaet zwischen 1 und 32 und Shutdown-Timeout zwischen 30 und 3600 Sekunden liegen.",
-            "ExecutionSettings gemaess Plan-Schema v1 korrigieren.",
+            "Ausführungsparameter liegen ausserhalb der zulässigen Sicherheitsgrenzen.",
+            "Reserve muss zwischen 5% und 50%, Parallelität zwischen 1 und 32 und Shutdown-Timeout zwischen 30 und 3600 Sekunden liegen.",
+            "ExecutionSettings gemäss Plan-Schema v1 korrigieren.",
         ));
     }
 
@@ -586,7 +586,7 @@ fn validate_plan_settings_and_source(plan: &MigrationPlan, diags: &mut Vec<Diagn
                 MIG_MODE_WARM_UNSUPPORTED,
                 plan.plan_id.clone(),
                 "plan",
-                "Warm-Migration ist mit dieser Quelle nicht moeglich: sie benoetigt eine Live-Verbindung zu vCenter oder ESXi.",
+                "Warm-Migration ist mit dieser Quelle nicht möglich: sie benötigt eine Live-Verbindung zu vCenter oder ESXi.",
                 "Bei Offline-Importen (RVTools, VMX) kann der Runner weder CBT abfragen noch Snapshots anlegen.",
                 "Quelle als vCenter/ESXi anbinden oder den Migrationsmodus auf 'cold' umstellen.",
             ));
@@ -598,11 +598,11 @@ fn validate_plan_settings_and_source(plan: &MigrationPlan, diags: &mut Vec<Diagn
                     vm.stable_id.clone(),
                     "vm",
                     format!(
-                        "CBT deaktiviert fuer VM '{}': Runner aktiviert CBT beim Pre-Copy oder faellt auf Cold zurueck.",
+                        "CBT deaktiviert für VM '{}': Runner aktiviert CBT beim Pre-Copy oder fällt auf Cold zurück.",
                         vm.name
                     ),
                     "Changed Block Tracking ist an der VM ausgeschaltet; ohne CBT gibt es keine Delta-Synchronisation.",
-                    "CBT an der VM aktivieren (ein Neustart oder Stun/Unstun ist noetig) oder die VM bewusst per Cold migrieren.",
+                    "CBT an der VM aktivieren (ein Neustart oder Stun/Unstun ist nötig) oder die VM bewusst per Cold migrieren.",
                 ));
             }
         }
@@ -616,9 +616,9 @@ fn validate_plan_settings_and_source(plan: &MigrationPlan, diags: &mut Vec<Diagn
                 .clone()
                 .unwrap_or_else(|| "source".to_string()),
             "source",
-            "Kostenlose ESXi-Lizenz schraenkt Schreib- und Export-APIs ein.",
-            "Free ESXi blockiert regulaere vSphere-Backup- und Export-APIs.",
-            "Lizenzstatus pruefen oder Export ueber unterstuetzte vSphere-/ESXi-Lizenz durchfuehren.",
+            "Kostenlose ESXi-Lizenz schränkt Schreib- und Export-APIs ein.",
+            "Free ESXi blockiert reguläre vSphere-Backup- und Export-APIs.",
+            "Lizenzstatus prüfen oder Export über unterstützte vSphere-/ESXi-Lizenz durchführen.",
         ));
     }
 
@@ -633,11 +633,11 @@ fn validate_plan_settings_and_source(plan: &MigrationPlan, diags: &mut Vec<Diagn
                 "source-vmware",
                 "source",
                 format!(
-                    "Nicht unterstuetzte VMware-Version ({}).",
+                    "Nicht unterstützte VMware-Version ({}).",
                     vmw.version.unwrap_or_else(|| "unbekannt".to_string())
                 ),
                 vmw.note,
-                "VMware auf mindestens Version 6.5/7.0/8.0 aktualisieren oder Offline-Export pruefen.",
+                "VMware auf mindestens Version 6.5/7.0/8.0 aktualisieren oder Offline-Export prüfen.",
             ));
         }
     }
@@ -649,7 +649,7 @@ fn validate_plan_settings_and_source(plan: &MigrationPlan, diags: &mut Vec<Diagn
                 MIG_SRC_UNVERIFIED_VERSION,
                 "target-pve",
                 "target",
-                format!("Nicht unterstuetzte Proxmox-VE-Version ({pve_ver})."),
+                format!("Nicht unterstützte Proxmox-VE-Version ({pve_ver})."),
                 pve.note,
                 "Proxmox VE auf Version 7.x oder 8.x aktualisieren.",
             ));
@@ -662,8 +662,8 @@ fn validate_plan_settings_and_source(plan: &MigrationPlan, diags: &mut Vec<Diagn
             plan.plan_id.clone(),
             "backup",
             "Pre-Migration-Backup ist im Plan deaktiviert.",
-            "Ohne Backup besteht ein erhoehtes Betriebsrisiko bei Gastanpassungen oder Hardware-Fehlern. Das Plan-Flag skip_acknowledged genuegt im Runner niemals allein.",
-            "Backup aktivieren (empfohlen) oder im Runner das explizite serverseitige Skip-Gate bestaetigen.",
+            "Ohne Backup besteht ein erhöhtes Betriebsrisiko bei Gastanpassungen oder Hardware-Fehlern. Das Plan-Flag skip_acknowledged genügt im Runner niemals allein.",
+            "Backup aktivieren (empfohlen) oder im Runner das explizite serverseitige Skip-Gate bestätigen.",
         ));
     } else if plan.backup_policy.backend_type.is_none()
         || plan
@@ -678,7 +678,7 @@ fn validate_plan_settings_and_source(plan: &MigrationPlan, diags: &mut Vec<Diagn
             plan.plan_id.clone(),
             "backup",
             "Backup ist aktiviert, aber Backend-Typ oder Zielreferenz fehlt.",
-            "Fuer ein verifiziertes Pre-Migration-Backup muessen Backend-Typ und Zielreferenz festgelegt sein.",
+            "Für ein verifiziertes Pre-Migration-Backup müssen Backend-Typ und Zielreferenz festgelegt sein.",
             "Backup-Backend (z.B. NFS, lokales Verzeichnis oder PBS) und Zielreferenz eintragen.",
         ));
     }
@@ -719,8 +719,8 @@ fn check_storage_policy_only(
             MIG_STOR_DENYLISTED,
             object_id.to_string(),
             "storage",
-            format!("Ziel-Storage '{storage_id}' ist ueber die Storage-Denylist gesperrt."),
-            "Schreibzugriffe auf gesperrte Storages (z.B. geschuetzte System- oder Datenplatten) sind strikt verboten.",
+            format!("Ziel-Storage '{storage_id}' ist über die Storage-Denylist gesperrt."),
+            "Schreibzugriffe auf gesperrte Storages (z.B. geschützte System- oder Datenplatten) sind strikt verboten.",
             "Einen anderen, explizit freigegebenen Ziel-Storage zuweisen.",
         ));
         return;
@@ -738,8 +738,8 @@ fn check_storage_policy_only(
             object_id.to_string(),
             "storage",
             format!("Ziel-Storage '{storage_id}' befindet sich nicht in der Storage-Allowlist."),
-            "Wenn eine Storage-Allowlist definiert ist, duerfen ausschliesslich gelistete Storages beschrieben werden.",
-            "Storage zur Allowlist hinzufuegen (nach Pruefung) oder einen erlaubten Storage auswaehlen.",
+            "Wenn eine Storage-Allowlist definiert ist, dürfen ausschliesslich gelistete Storages beschrieben werden.",
+            "Storage zur Allowlist hinzufügen (nach Prüfung) oder einen erlaubten Storage auswählen.",
         ));
     }
 }
@@ -763,10 +763,10 @@ fn check_storage_access_and_policy(
             object_id.to_string(),
             "storage",
             format!(
-                "Ziel-Storage '{storage_id}' fuer VM '{vm_name}' existiert nicht im Ziel-Inventar."
+                "Ziel-Storage '{storage_id}' für VM '{vm_name}' existiert nicht im Ziel-Inventar."
             ),
             "Die referenzierte Storage-ID ist nicht in target.storages vorhanden.",
-            "Gueltige Proxmox-Storage-ID im Storage-Mapping auswaehlen.",
+            "Gültige Proxmox-Storage-ID im Storage-Mapping auswählen.",
         ));
         return;
     };
@@ -781,10 +781,10 @@ fn check_storage_access_and_policy(
             object_id.to_string(),
             "storage",
             format!(
-                "Ziel-Storage '{storage_id}' unterstuetzt keinen Content-Typ 'images'."
+                "Ziel-Storage '{storage_id}' unterstützt keinen Content-Typ 'images'."
             ),
-            "Proxmox VM-Disks koennen nur auf Storages mit aktiviertem Content-Typ 'images' importiert werden.",
-            "Anderen Storage waehlen oder Content-Typ 'images' in Proxmox pruefen.",
+            "Proxmox VM-Disks können nur auf Storages mit aktiviertem Content-Typ 'images' importiert werden.",
+            "Anderen Storage wählen oder Content-Typ 'images' in Proxmox prüfen.",
         ));
     }
 
@@ -800,14 +800,14 @@ fn check_storage_access_and_policy(
                 object_id.to_string(),
                 "storage",
                 format!(
-                    "Disk-Format '{}' wird von Ziel-Storage '{storage_id}' nicht unterstuetzt.",
+                    "Disk-Format '{}' wird von Ziel-Storage '{storage_id}' nicht unterstützt.",
                     fmt.as_str()
                 ),
                 format!(
-                    "Unterstuetzte Formate fuer '{storage_id}': {}.",
+                    "Unterstützte Formate für '{storage_id}': {}.",
                     storage.supported_formats.join(", ")
                 ),
-                "Unterstuetztes Zielformat (z.B. 'raw' fuer ZFS/LVM-thin/RBD oder 'qcow2' fuer NFS/Dir) einstellen.",
+                "Unterstütztes Zielformat (z.B. 'raw' für ZFS/LVM-thin/RBD oder 'qcow2' für NFS/Dir) einstellen.",
             ));
         }
     }
@@ -819,9 +819,9 @@ fn check_storage_access_and_policy(
                 object_id.to_string(),
                 "storage",
                 format!(
-                    "Ziel-Storage '{storage_id}' ist auf Ziel-Node '{node_id}' (VM '{vm_name}') nicht verfuegbar."
+                    "Ziel-Storage '{storage_id}' ist auf Ziel-Node '{node_id}' (VM '{vm_name}') nicht verfügbar."
                 ),
-                "Der Storage ist lokal oder nur fuer andere Cluster-Nodes freigegeben.",
+                "Der Storage ist lokal oder nur für andere Cluster-Nodes freigegeben.",
                 "Entweder einen gemeinsamen Storage verwenden oder VM einem passenden Node zuweisen.",
             ));
         }
@@ -918,7 +918,7 @@ fn validate_nic_mapping(
             obj_id,
             "nic",
             format!(
-                "Kein Netzwerk-Mapping fuer NIC '{}' (VM '{}', Quellnetz '{}').",
+                "Kein Netzwerk-Mapping für NIC '{}' (VM '{}', Quellnetz '{}').",
                 nic.device_key,
                 vm.name,
                 nic.network_name
@@ -926,7 +926,7 @@ fn validate_nic_mapping(
                     .or(nic.network_id.as_deref())
                     .unwrap_or("unbekannt")
             ),
-            "Ohne zugeordnete Ziel-Bridge kann die Netzwerkkonfiguration nicht geprueft oder erzeugt werden.",
+            "Ohne zugeordnete Ziel-Bridge kann die Netzwerkkonfiguration nicht geprüft oder erzeugt werden.",
             "Quellnetz im Netzwerk-Mapping einer Proxmox-Bridge zuordnen.",
         ));
         return;
@@ -938,11 +938,11 @@ fn validate_nic_mapping(
             obj_id,
             "nic",
             format!(
-                "Ziel-Bridge '{bridge_name}' fuer NIC '{}' (VM '{}') existiert nicht im Ziel-Inventar.",
+                "Ziel-Bridge '{bridge_name}' für NIC '{}' (VM '{}') existiert nicht im Ziel-Inventar.",
                 nic.device_key, vm.name
             ),
             "Die referenzierte Bridge ist nicht in target.networks definiert.",
-            "Vorhandene Proxmox-Bridge waehlen oder Zielnetzwerk im Inventar erfassen.",
+            "Vorhandene Proxmox-Bridge wählen oder Zielnetzwerk im Inventar erfassen.",
         ));
         return;
     };
@@ -972,8 +972,8 @@ fn validate_nic_mapping(
                 "NIC '{}' (VM '{}') nutzt die Management-Bridge '{bridge_name}'.",
                 nic.device_key, vm.name
             ),
-            "Produktiver VM-Datenverkehr sollte von der Management-Bridge getrennt sein. Management-Bridges werden niemals automatisch veraendert.",
-            "Eine dedizierte Nicht-Management-Bridge (z.B. vmbr1) fuer VM-Traffic verwenden.",
+            "Produktiver VM-Datenverkehr sollte von der Management-Bridge getrennt sein. Management-Bridges werden niemals automatisch verändert.",
+            "Eine dedizierte Nicht-Management-Bridge (z.B. vmbr1) für VM-Traffic verwenden.",
         ));
     }
 
@@ -986,11 +986,11 @@ fn validate_nic_mapping(
                         obj_id.clone(),
                         "nic",
                         format!(
-                            "VLAN-Tagging fuer NIC '{}' (VM '{}') auf nicht VLAN-faehiger Bridge '{bridge_name}'.",
+                            "VLAN-Tagging für NIC '{}' (VM '{}') auf nicht VLAN-fähiger Bridge '{bridge_name}'.",
                             nic.device_key, vm.name
                         ),
-                        "Die Ziel-Bridge hat vlan_aware=false und unterstuetzt keine VLAN-Tags.",
-                        "Eine VLAN-faehige Bridge verwenden oder bridge-vlan-aware auf einer Nicht-Management-Bridge aktivieren.",
+                        "Die Ziel-Bridge hat vlan_aware=false und unterstützt keine VLAN-Tags.",
+                        "Eine VLAN-fähige Bridge verwenden oder bridge-vlan-aware auf einer Nicht-Management-Bridge aktivieren.",
                     ));
                 } else if target_net.vlan_aware.is_none() {
                     diags.push(diagnostics::warning(
@@ -998,11 +998,11 @@ fn validate_nic_mapping(
                         obj_id.clone(),
                         "nic",
                         format!(
-                            "VLAN-Faehigkeit von Bridge '{bridge_name}' (VM '{}') ist unbekannt.",
+                            "VLAN-Fähigkeit von Bridge '{bridge_name}' (VM '{}') ist unbekannt.",
                             vm.name
                         ),
-                        "Das Ziel-Inventar enthaelt keinen Wert fuer vlan_aware.",
-                        "Auf dem Proxmox-Host pruefen, ob 'bridge-vlan-aware yes' gesetzt ist.",
+                        "Das Ziel-Inventar enthält keinen Wert für vlan_aware.",
+                        "Auf dem Proxmox-Host prüfen, ob 'bridge-vlan-aware yes' gesetzt ist.",
                     ));
                 }
             }
@@ -1014,10 +1014,10 @@ fn validate_nic_mapping(
                     obj_id.clone(),
                     "nic",
                     format!(
-                        "Trunk-NIC '{}' (VM '{}') erfordert eine explizit VLAN-faehige Bridge '{bridge_name}'.",
+                        "Trunk-NIC '{}' (VM '{}') erfordert eine explizit VLAN-fähige Bridge '{bridge_name}'.",
                         nic.device_key, vm.name
                     ),
-                    "Trunk-Ports funktionieren nur auf Bridges mit bestaetigtem vlan_aware=true.",
+                    "Trunk-Ports funktionieren nur auf Bridges mit bestätigtem vlan_aware=true.",
                     "Bridge mit aktiviertem VLAN-Aware-Modus zuweisen.",
                 ));
             }
@@ -1032,11 +1032,11 @@ fn validate_nic_mapping(
                 obj_id,
                 "nic",
                 format!(
-                    "Geforderte MTU {req_mtu} (VM '{}') ueberschreitet die Bridge-MTU {bridge_mtu} auf '{bridge_name}'.",
+                    "Geforderte MTU {req_mtu} (VM '{}') überschreitet die Bridge-MTU {bridge_mtu} auf '{bridge_name}'.",
                     vm.name
                 ),
-                "Frames groesser als die physische Bridge-MTU werden verworfen oder fragmentiert.",
-                "Bridge-MTU angleichen oder eine Jumbo-Frame-faehige Bridge verwenden.",
+                "Frames grösser als die physische Bridge-MTU werden verworfen oder fragmentiert.",
+                "Bridge-MTU angleichen oder eine Jumbo-Frame-fähige Bridge verwenden.",
             ));
         } else if req_mtu != bridge_mtu {
             diags.push(diagnostics::warning(
@@ -1044,11 +1044,11 @@ fn validate_nic_mapping(
                 obj_id,
                 "nic",
                 format!(
-                    "Abweichende MTU ({req_mtu} vs. Bridge {bridge_mtu}) auf '{bridge_name}' fuer VM '{}'.",
+                    "Abweichende MTU ({req_mtu} vs. Bridge {bridge_mtu}) auf '{bridge_name}' für VM '{}'.",
                     vm.name
                 ),
-                "Quell- und Ziel-MTU stimmen nicht exakt ueberein.",
-                "MTU-Konfiguration im Gast und auf der Ziel-Bridge pruefen.",
+                "Quell- und Ziel-MTU stimmen nicht exakt überein.",
+                "MTU-Konfiguration im Gast und auf der Ziel-Bridge prüfen.",
             ));
         }
     }
@@ -1061,7 +1061,7 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
             vm.stable_id.clone(),
             "vm",
             format!("VM '{}' befindet sich im Zustand 'suspended'.", vm.name),
-            "Suspendierte VMs enthalten fluechtigen RAM-Zustand (.vmsn/.vmss), der nicht sauber auf KVM/Proxmox uebertragen werden kann.",
+            "Suspendierte VMs enthalten flüchtigen RAM-Zustand (.vmsn/.vmss), der nicht sauber auf KVM/Proxmox übertragen werden kann.",
             "VM in VMware wieder starten und sauber herunterfahren (powered_off), bevor migriert wird.",
         ));
     }
@@ -1076,8 +1076,8 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                 "VM '{}' besitzt aktive Snapshots (Anzahl: {count}).",
                 vm.name
             ),
-            "Offene Snapshot-Ketten koennen beim Export zu inkonsistenten oder unvollstaendigen Disks fuehren.",
-            "Snapshots in VMware vor dem Migrationslauf konsolidieren bzw. loeschen.",
+            "Offene Snapshot-Ketten können beim Export zu inkonsistenten oder unvollständigen Disks führen.",
+            "Snapshots in VMware vor dem Migrationslauf konsolidieren bzw. löschen.",
         ));
     }
 
@@ -1088,10 +1088,10 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                 vm.stable_id.clone(),
                 "vm",
                 format!(
-                    "ISO-Abbild an VM '{}' wird auf dem Ziel weggelassen (Quelle bleibt unveraendert).",
+                    "ISO-Abbild an VM '{}' wird auf dem Ziel weggelassen (Quelle bleibt unverändert).",
                     vm.name
                 ),
-                "Option omit_iso_on_target ist aktiv; die Quell-VM in VMware wird nicht veraendert.",
+                "Option omit_iso_on_target ist aktiv; die Quell-VM in VMware wird nicht verändert.",
                 "Sicherstellen, dass die VM ohne das eingebundene ISO sauber bootet.",
             ));
         } else {
@@ -1101,7 +1101,7 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                 "vm",
                 format!("VM '{}' hat ein eingebundenes ISO-/CD-ROM-Medium.", vm.name),
                 "Eingebundene Datastore-ISOs verhindern oft saubere Exporte oder verweisen auf lokale Pfade.",
-                "ISO in VMware trennen oder explizit 'omit_iso_on_target: true' setzen (Quelle bleibt unveraendert).",
+                "ISO in VMware trennen oder explizit 'omit_iso_on_target: true' setzen (Quelle bleibt unverändert).",
             ));
         }
     }
@@ -1112,8 +1112,8 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
             vm.stable_id.clone(),
             "vm",
             format!("VM '{}' nutzt USB-Passthrough.", vm.name),
-            "Physische USB-Dongles oder durchgereichte USB-Geraete sind hostgebunden und werden nicht automatisch uebernommen.",
-            "USB-Geraet dokumentieren, am Ziel-Node physisch/per USB-Server anschliessen und Passthrough manuell nachkonfigurieren.",
+            "Physische USB-Dongles oder durchgereichte USB-Geräte sind hostgebunden und werden nicht automatisch übernommen.",
+            "USB-Gerät dokumentieren, am Ziel-Node physisch/per USB-Server anschliessen und Passthrough manuell nachkonfigurieren.",
         ));
     }
 
@@ -1123,7 +1123,7 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
             vm.stable_id.clone(),
             "vm",
             format!("VM '{}' nutzt PCI-Passthrough (im MVP blockiert).", vm.name),
-            "Host-gebundene PCI-Geraete (z.B. HBAs, NICs, GPUs) sind nicht direkt migrierbar.",
+            "Host-gebundene PCI-Geräte (z.B. HBAs, NICs, GPUs) sind nicht direkt migrierbar.",
             "PCI-Passthrough entfernen oder VM ausserhalb der automatisierten Standardmigration manuell umziehen.",
         ));
     }
@@ -1134,7 +1134,7 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
             vm.stable_id.clone(),
             "vm",
             format!("VM '{}' nutzt vGPU (im MVP blockiert).", vm.name),
-            "VMware vGPU-Profile koennen nicht automatisiert auf Proxmox VE uebertragen werden.",
+            "VMware vGPU-Profile können nicht automatisiert auf Proxmox VE übertragen werden.",
             "vGPU-Profil entfernen oder VM manuell mit passendem Ziel-GPU-Setup neu provisionieren.",
         ));
     }
@@ -1145,11 +1145,11 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
             vm.stable_id.clone(),
             "vm",
             format!(
-                "VM '{}' verwendet VMware-VM-Verschluesselung (im MVP blockiert).",
+                "VM '{}' verwendet VMware-VM-Verschlüsselung (im MVP blockiert).",
                 vm.name
             ),
-            "Verschluesselte VMDKs erfordern KMS-Schluessel und koennen nicht direkt durch den Standard-Export konvertiert werden.",
-            "VM-Verschluesselung nach Sicherheitsfreigabe in VMware deaktivieren oder manuelles Migrationsverfahren nutzen.",
+            "Verschlüsselte VMDKs erfordern KMS-Schlüssel und können nicht direkt durch den Standard-Export konvertiert werden.",
+            "VM-Verschlüsselung nach Sicherheitsfreigabe in VMware deaktivieren oder manuelles Migrationsverfahren nutzen.",
         ));
     }
 
@@ -1159,11 +1159,11 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
             vm.stable_id.clone(),
             "vm",
             format!(
-                "BitLocker-Verschluesselung auf VM '{}' erkannt (im MVP blockiert).",
+                "BitLocker-Verschlüsselung auf VM '{}' erkannt (im MVP blockiert).",
                 vm.name
             ),
-            "Ein Wechsel von Firmware, virtuellem TPM oder Storage-Controller loest den BitLocker-Recovery-Modus aus.",
-            "BitLocker-Wiederherstellungsschluessel sichern und BitLocker vor der Migration pausieren oder entschluesseln.",
+            "Ein Wechsel von Firmware, virtuellem TPM oder Storage-Controller löst den BitLocker-Recovery-Modus aus.",
+            "BitLocker-Wiederherstellungsschlüssel sichern und BitLocker vor der Migration pausieren oder entschlüsseln.",
         ));
     }
 
@@ -1174,11 +1174,11 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                 vm.stable_id.clone(),
                 "vm",
                 format!(
-                    "VM '{}' besitzt ein vTPM (manuelle Pruefung markiert).",
+                    "VM '{}' besitzt ein vTPM (manuelle Prüfung markiert).",
                     vm.name
                 ),
-                "Virtuelle TPM-Zustaende werden zwischen VMware und Proxmox nicht schluesselidentisch uebertragen.",
-                "Sicherstellen, dass keine TPM-gebundenen Geheimnisse oder Verschluesselungsschluessel verloren gehen.",
+                "Virtuelle TPM-Zustände werden zwischen VMware und Proxmox nicht schlüsselidentisch übertragen.",
+                "Sicherstellen, dass keine TPM-gebundenen Geheimnisse oder Verschlüsselungsschlüssel verloren gehen.",
             ));
         } else {
             diags.push(diagnostics::blocker(
@@ -1186,11 +1186,11 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                 vm.stable_id.clone(),
                 "vm",
                 format!(
-                    "VM '{}' besitzt ein vTPM ohne explizite manuelle Pruefung.",
+                    "VM '{}' besitzt ein vTPM ohne explizite manuelle Prüfung.",
                     vm.name
                 ),
-                "Ohne gepruefte TPM-Strategie koennen verschluesselte Dienste oder Windows-Features nach dem Umzug fehlschlagen.",
-                "TPM-Abhaengigkeiten pruefen, Recovery-Keys sichern und tpm_policy='manual_review' setzen oder vTPM entfernen.",
+                "Ohne geprüfte TPM-Strategie können verschlüsselte Dienste oder Windows-Features nach dem Umzug fehlschlagen.",
+                "TPM-Abhängigkeiten prüfen, Recovery-Keys sichern und tpm_policy='manual_review' setzen oder vTPM entfernen.",
             ));
         }
     }
@@ -1205,8 +1205,8 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                     "VM '{}' verwendet Secure Boot, aber efi_policy ist 'none'.",
                     vm.name
                 ),
-                "Fuer UEFI/Secure-Boot-VMs muss explizit eine EFI-Disk- und Secure-Boot-Strategie gewaehlt werden.",
-                "efi_policy auf 'preserve_uefi_secure_boot' (OVMF mit Microsoft-Schluesseln), 'preserve_uefi_no_secure_boot' oder 'manual_review' setzen.",
+                "Für UEFI/Secure-Boot-VMs muss explizit eine EFI-Disk- und Secure-Boot-Strategie gewählt werden.",
+                "efi_policy auf 'preserve_uefi_secure_boot' (OVMF mit Microsoft-Schlüsseln), 'preserve_uefi_no_secure_boot' oder 'manual_review' setzen.",
             ));
         } else {
             diags.push(diagnostics::warning(
@@ -1214,8 +1214,8 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                 vm.stable_id.clone(),
                 "vm",
                 format!("VM '{}' hat Secure Boot aktiviert.", vm.name),
-                "OVMF auf Proxmox startet je nach Policy ohne uebernommene VMware-Secure-Boot-Keys.",
-                "Bootverhalten nach Migration testen und Secure-Boot-Schluessel bei Bedarf auf Proxmox neu initialisieren.",
+                "OVMF auf Proxmox startet je nach Policy ohne übernommene VMware-Secure-Boot-Keys.",
+                "Bootverhalten nach Migration testen und Secure-Boot-Schlüssel bei Bedarf auf Proxmox neu initialisieren.",
             ));
         }
     }
@@ -1226,11 +1226,11 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
             vm.stable_id.clone(),
             "vm",
             format!(
-                "Firmware-Typ (BIOS/UEFI) fuer VM '{}' ist unbekannt.",
+                "Firmware-Typ (BIOS/UEFI) für VM '{}' ist unbekannt.",
                 vm.name
             ),
             "Unbekannte Firmware wird niemals stillschweigend als BIOS angenommen.",
-            "Firmware-Typ in VMware pruefen und im Plan explizit auf 'bios' oder 'uefi' setzen.",
+            "Firmware-Typ in VMware prüfen und im Plan explizit auf 'bios' oder 'uefi' setzen.",
         ));
     }
 
@@ -1239,9 +1239,9 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
             MIG_VM_OS_UNKNOWN,
             vm.stable_id.clone(),
             "vm",
-            format!("Gast-Betriebssystemfamilie fuer VM '{}' ist unbekannt.", vm.name),
-            "Fuer Treiber-, Boot- und Controller-Empfehlungen ist die Kenntnis des Gastsystems erforderlich.",
-            "Gast-OS im Plan pruefen und korrekt zuordnen.",
+            format!("Gast-Betriebssystemfamilie für VM '{}' ist unbekannt.", vm.name),
+            "Für Treiber-, Boot- und Controller-Empfehlungen ist die Kenntnis des Gastsystems erforderlich.",
+            "Gast-OS im Plan prüfen und korrekt zuordnen.",
         ));
     }
 
@@ -1250,8 +1250,8 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
             MIG_VM_HA_ACTIVE,
             vm.stable_id.clone(),
             "vm",
-            format!("vSphere HA/Automatisierung ist fuer VM '{}' aktiv.", vm.name),
-            "Aktive HA- oder Automatisierungsregeln koennen eine abgeschaltete Quell-VM unerwartet neu starten (Split-Brain-Risiko).",
+            format!("vSphere HA/Automatisierung ist für VM '{}' aktiv.", vm.name),
+            "Aktive HA- oder Automatisierungsregeln können eine abgeschaltete Quell-VM unerwartet neu starten (Split-Brain-Risiko).",
             "VM vor dem Cutover in VMware aus automatischen Start-/HA-Regeln ausnehmen.",
         ));
     }
@@ -1278,16 +1278,16 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
             let (reason, remediation) = match activation {
                 Some(a) => (
                     format!(
-                        "Zweiphasige Aktivierung: Phase 1 bootet isoliert von SATA mit temporaerer 1-GiB-Dummy-Disk an virtio-scsi-single und VirtIO-NICs, damit Windows vioscsi/netkvm per PnP bindet (Agent-Ping bis {} s, danach {} s Wartezeit; ohne Agent zeitbasiert {} s). Phase 2: ACPI-Shutdown (max. {} s, kein Hard-Stop), Boot-Disk von sata nach scsi umhaengen, Dummy-Disk entfernen, Boot-Reihenfolge scsi0.",
+                        "Zweiphasige Aktivierung: Phase 1 bootet isoliert von SATA mit temporärer 1-GiB-Dummy-Disk an virtio-scsi-single und VirtIO-NICs, damit Windows vioscsi/netkvm per PnP bindet (Agent-Ping bis {} s, danach {} s Wartezeit; ohne Agent zeitbasiert {} s). Phase 2: ACPI-Shutdown (max. {} s, kein Hard-Stop), Boot-Disk von sata nach scsi umhängen, Dummy-Disk entfernen, Boot-Reihenfolge scsi0.",
                         a.activation_timeout_seconds,
                         a.activation_settle_seconds,
                         a.activation_fallback_seconds,
                         a.shutdown_timeout_seconds
                     ),
-                    "VirtIO-Treiber (mindestens vioscsi und netkvm, z. B. per 'pnputil /add-driver <inf> /install') vorab im Windows-Gast installieren; optional qemu-ga fuer eine agentgestuetzte statt zeitbasierte Aktivierung. Ohne Treiber im Driver Store 'emulated_fallback' waehlen.".to_string(),
+                    "VirtIO-Treiber (mindestens vioscsi und netkvm, z. B. per 'pnputil /add-driver <inf> /install') vorab im Windows-Gast installieren; optional qemu-ga für eine agentgestützte statt zeitbasierte Aktivierung. Ohne Treiber im Driver Store 'emulated_fallback' wählen.".to_string(),
                 ),
                 None => (
-                    "Zweiphasige Aktivierung ist abgeschaltet: die Boot-Disk wird direkt an virtio-scsi angeschlossen. Ohne Boot-Start-Eintrag fuer vioscsi endet der Start mit INACCESSIBLE_BOOT_DEVICE.".to_string(),
+                    "Zweiphasige Aktivierung ist abgeschaltet: die Boot-Disk wird direkt an virtio-scsi angeschlossen. Ohne Boot-Start-Eintrag für vioscsi endet der Start mit INACCESSIBLE_BOOT_DEVICE.".to_string(),
                     "virtio_activation.enabled=true lassen, ausser vioscsi ist im Gast bereits als Boot-Start-Treiber eingetragen (HKLM\\SYSTEM\\CurrentControlSet\\Services\\vioscsi, Start=0).".to_string(),
                 ),
             };
@@ -1308,11 +1308,11 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                 vm.stable_id.clone(),
                 "vm",
                 format!(
-                    "Windows-VM '{}' nutzt VirtIO-Geraete ohne verifizierte VirtIO-Treiber-Policy.",
+                    "Windows-VM '{}' nutzt VirtIO-Geräte ohne verifizierte VirtIO-Treiber-Policy.",
                     vm.name
                 ),
                 "Ohne vorinstallierte VirtIO-Storage-Treiber bricht Windows beim Boot mit INACCESSIBLE_BOOT_DEVICE ab.",
-                "VirtIO-Treiber vorab im Windows-Gast installieren und guest_adaptation_policy='virtio_preinstalled_drivers' (zweiphasige Aktivierung) oder 'virtio_verified_drivers' setzen, oder 'emulated_fallback' (SATA/e1000e) waehlen.",
+                "VirtIO-Treiber vorab im Windows-Gast installieren und guest_adaptation_policy='virtio_preinstalled_drivers' (zweiphasige Aktivierung) oder 'virtio_verified_drivers' setzen, oder 'emulated_fallback' (SATA/e1000e) wählen.",
             ));
         } else if policy == GuestAdaptationPolicy::None {
             diags.push(diagnostics::warning(
@@ -1320,11 +1320,11 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                 vm.stable_id.clone(),
                 "vm",
                 format!(
-                    "Fuer Windows-VM '{}' ist noch keine Gastanpassungs-Policy festgelegt.",
+                    "Für Windows-VM '{}' ist noch keine Gastanpassungs-Policy festgelegt.",
                     vm.name
                 ),
-                "Fuer sicheren ersten Start auf Proxmox sollte 'emulated_fallback', 'virtio_preinstalled_drivers' oder 'virtio_verified_drivers' gewaehlt werden.",
-                "Passende guest_adaptation_policy fuer Windows konfigurieren.",
+                "Für sicheren ersten Start auf Proxmox sollte 'emulated_fallback', 'virtio_preinstalled_drivers' oder 'virtio_verified_drivers' gewählt werden.",
+                "Passende guest_adaptation_policy für Windows konfigurieren.",
             ));
         }
     }
@@ -1343,11 +1343,11 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
             vm.stable_id.clone(),
             "vm",
             format!(
-                "Spezial-Workload erkannt fuer VM '{}': {workload_label}.",
+                "Spezial-Workload erkannt für VM '{}': {workload_label}.",
                 vm.name
             ),
-            "Dieser Workload erfordert besondere Vorsicht bei Konsistenz, Zeit-/MAC-Stabilitaet oder Reihenfolge.",
-            "Applikationsspezifische Vorbereitung (z.B. sauberes DB-Stoppen, DC-Replikation pruefen, MAC-Bindung pruefen) vor dem Cutover durchfuehren.",
+            "Dieser Workload erfordert besondere Vorsicht bei Konsistenz, Zeit-/MAC-Stabilität oder Reihenfolge.",
+            "Applikationsspezifische Vorbereitung (z.B. sauberes DB-Stoppen, DC-Replikation prüfen, MAC-Bindung prüfen) vor dem Cutover durchführen.",
         ));
     }
 
@@ -1362,8 +1362,8 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                     "Disk '{}' (VM '{}') ist ein Raw Device Mapping (RDM, im MVP blockiert).",
                     disk.device_key, vm.name
                 ),
-                "RDMs greifen direkt auf physische LUNs zu und werden nicht ueber Standard-VMDK-Exporte migriert.",
-                "RDM-Daten auf Storage-Ebene umhaengen oder ueber Gast-Level-Migration uebertragen.",
+                "RDMs greifen direkt auf physische LUNs zu und werden nicht über Standard-VMDK-Exporte migriert.",
+                "RDM-Daten auf Storage-Ebene umhängen oder über Gast-Level-Migration übertragen.",
             ));
         }
         if disk.shared {
@@ -1375,7 +1375,7 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                     "Disk '{}' (VM '{}') ist als Shared Disk markiert (im MVP blockiert).",
                     disk.device_key, vm.name
                 ),
-                "Gemeinsam genutzte Cluster-Disks koennen nicht isoliert pro Einzel-VM migriert werden.",
+                "Gemeinsam genutzte Cluster-Disks können nicht isoliert pro Einzel-VM migriert werden.",
                 "Cluster-Shared-Storage separat planen und im abgestimmten Wartungsfenster migrieren.",
             ));
         }
@@ -1388,7 +1388,7 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                     "Disk '{}' (VM '{}') nutzt Multi-Writer-Sharing (im MVP blockiert).",
                     disk.device_key, vm.name
                 ),
-                "Multi-Writer-Disks erfordern koordinierte Cluster-Migration und sind nicht fuer Standard-Cold-Migration geeignet.",
+                "Multi-Writer-Disks erfordern koordinierte Cluster-Migration und sind nicht für Standard-Cold-Migration geeignet.",
                 "Multi-Writer-Workload separat auf Proxmox-Shared-Storage planen.",
             ));
         }
@@ -1400,11 +1400,11 @@ fn validate_vm_risks(vm: &VmPlan, diags: &mut Vec<Diagnostic>) {
                     disk_obj,
                     "disk",
                     format!(
-                        "Verdaechtiger externer Disk-Pfad '{ext}' an Disk '{}' (VM '{}').",
+                        "Verdächtiger externer Disk-Pfad '{ext}' an Disk '{}' (VM '{}').",
                         disk.device_key, vm.name
                     ),
-                    "Parent-Directory-Traversals ('..') oder Netzwerk-URIs in Disk-Referenzen sind aus Sicherheitsgruenden blockiert.",
-                    "Disk-Pfad pruefen und bereinigen, bevor die VM migriert wird.",
+                    "Parent-Directory-Traversals ('..') oder Netzwerk-URIs in Disk-Referenzen sind aus Sicherheitsgründen blockiert.",
+                    "Disk-Pfad prüfen und bereinigen, bevor die VM migriert wird.",
                 ));
             } else {
                 diags.push(diagnostics::warning(
@@ -1449,11 +1449,11 @@ fn validate_dependencies_and_cycles(plan: &MigrationPlan, diags: &mut Vec<Diagno
                     vm.stable_id.clone(),
                     "dependency",
                     format!(
-                        "VM '{}' verweist auf unbekannte Abhaengigkeit '{dep}'.",
+                        "VM '{}' verweist auf unbekannte Abhängigkeit '{dep}'.",
                         vm.name
                     ),
                     "Die angegebene VM-ID existiert nicht im Migrationsplan.",
-                    "Ungueltige Abhaengigkeit aus target_config.depends_on_vms entfernen oder korrigieren.",
+                    "Ungültige Abhängigkeit aus target_config.depends_on_vms entfernen oder korrigieren.",
                 ));
             } else if !selected_ids.contains(dep.as_str()) {
                 diags.push(diagnostics::warning(
@@ -1461,11 +1461,11 @@ fn validate_dependencies_and_cycles(plan: &MigrationPlan, diags: &mut Vec<Diagno
                     vm.stable_id.clone(),
                     "dependency",
                     format!(
-                        "VM '{}' haengt von der nicht ausgewaehlten VM '{dep}' ab.",
+                        "VM '{}' hängt von der nicht ausgewählten VM '{dep}' ab.",
                         vm.name
                     ),
-                    "Abhaengige Dienste werden moeglicherweise nicht gemeinsam migriert.",
-                    "Pruefen, ob '{dep}' bereits im Ziel laeuft oder ebenfalls ausgewaehlt werden muss.",
+                    "Abhängige Dienste werden möglicherweise nicht gemeinsam migriert.",
+                    "Prüfen, ob '{dep}' bereits im Ziel läuft oder ebenfalls ausgewählt werden muss.",
                 ));
             }
         }
@@ -1498,7 +1498,7 @@ fn validate_dependencies_and_cycles(plan: &MigrationPlan, diags: &mut Vec<Diagno
                         group.name
                     ),
                     "Die referenzierte Gruppen-ID ist nicht in migration_groups definiert.",
-                    "Gruppenabhaengigkeit korrigieren.",
+                    "Gruppenabhängigkeit korrigieren.",
                 ));
             }
         }
@@ -1520,11 +1520,11 @@ fn validate_dependencies_and_cycles(plan: &MigrationPlan, diags: &mut Vec<Diagno
             cycle[0].clone(),
             "group",
             format!(
-                "Zyklische Abhaengigkeit in Migrationsgruppen erkannt: {}.",
+                "Zyklische Abhängigkeit in Migrationsgruppen erkannt: {}.",
                 cycle.join(" -> ")
             ),
-            "Gruppen-Abhaengigkeiten muessen einen azyklischen Graphen (DAG) bilden.",
-            "Mindestens eine Abhaengigkeit im Zyklus aufloesen.",
+            "Gruppen-Abhängigkeiten müssen einen azyklischen Graphen (DAG) bilden.",
+            "Mindestens eine Abhängigkeit im Zyklus auflösen.",
         ));
     }
 
@@ -1569,11 +1569,11 @@ fn validate_dependencies_and_cycles(plan: &MigrationPlan, diags: &mut Vec<Diagno
             cycle[0].clone(),
             "dependency",
             format!(
-                "Zyklische VM-Abhaengigkeit erkannt: {}.",
+                "Zyklische VM-Abhängigkeit erkannt: {}.",
                 cycle.join(" -> ")
             ),
-            "Direkte VM-Abhaengigkeiten oder deren Kombination mit Migrationsgruppen bilden einen Zyklus.",
-            "Abhaengigkeiten so anpassen, dass eine eindeutige Start- und Migrationsreihenfolge entsteht.",
+            "Direkte VM-Abhängigkeiten oder deren Kombination mit Migrationsgruppen bilden einen Zyklus.",
+            "Abhängigkeiten so anpassen, dass eine eindeutige Start- und Migrationsreihenfolge entsteht.",
         ));
     }
 }

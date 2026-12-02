@@ -58,7 +58,7 @@ pub mod bridge {
 
     pub fn parse_rvtools_csv_bundle_json_impl(bundle_json: &str) -> Result<String, String> {
         let files: Vec<CsvBundleFileInput> = serde_json::from_str(bundle_json)
-            .map_err(|e| format!("Ungueltiges CSV-Bundle-JSON: {e}"))?;
+            .map_err(|e| format!("Ungültiges CSV-Bundle-JSON: {e}"))?;
         let owned: Vec<(String, Vec<u8>)> = files
             .into_iter()
             .map(|f| {

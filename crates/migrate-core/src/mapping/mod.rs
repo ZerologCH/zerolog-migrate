@@ -125,14 +125,14 @@ fn auto_map_networks(plan: &mut MigrationPlan, diags: &mut Vec<Diagnostic>) {
         } else if compatible.len() == 1 {
             let t = compatible[0];
             let vlan_note = if needs_vlan_aware {
-                " mit aktivierter VLAN-Faehigkeit"
+                " mit aktivierter VLAN-Fähigkeit"
             } else {
                 ""
             };
             Some((
                 t,
                 format!(
-                    "Einzige geeignete Nicht-Management-Bridge '{}'{} im Zielcluster fuer Quellnetz '{}'.",
+                    "Einzige geeignete Nicht-Management-Bridge '{}'{} im Zielcluster für Quellnetz '{}'.",
                     t.bridge, vlan_note, src.name
                 ),
             ))
@@ -157,9 +157,9 @@ fn auto_map_networks(plan: &mut MigrationPlan, diags: &mut Vec<Diagnostic>) {
             });
         } else {
             let reason = if compatible.is_empty() {
-                "Keine geeignete Nicht-Management-Bridge mit passender VLAN-Unterstuetzung im Zielcluster gefunden."
+                "Keine geeignete Nicht-Management-Bridge mit passender VLAN-Unterstützung im Zielcluster gefunden."
             } else {
-                "Mehrere geeignete Ziel-Bridges vorhanden und kein eindeutiger Namensabgleich moeglich."
+                "Mehrere geeignete Ziel-Bridges vorhanden und kein eindeutiger Namensabgleich möglich."
             };
             diags.push(diagnostics::warning(
                 MIG_NET_AUTOMAP_AMBIGUOUS,
@@ -240,7 +240,7 @@ fn auto_map_storages(plan: &mut MigrationPlan, diags: &mut Vec<Diagnostic>) {
             Some((
                 t,
                 format!(
-                    "Einziger freigegebener und VM-Image-faehiger Ziel-Storage '{}' im Cluster fuer Datastore '{}'.",
+                    "Einziger freigegebener und VM-Image-fähiger Ziel-Storage '{}' im Cluster für Datastore '{}'.",
                     t.storage_id, src_name
                 ),
             ))
@@ -263,7 +263,7 @@ fn auto_map_storages(plan: &mut MigrationPlan, diags: &mut Vec<Diagnostic>) {
             let reason = if eligible_storages.is_empty() {
                 "Kein freigegebener Ziel-Storage mit Content-Typ 'images' ausserhalb der Denylist vorhanden."
             } else {
-                "Mehrere freigegebene Ziel-Storages vorhanden und kein eindeutiger Namensabgleich moeglich."
+                "Mehrere freigegebene Ziel-Storages vorhanden und kein eindeutiger Namensabgleich möglich."
             };
             diags.push(diagnostics::warning(
                 MIG_STOR_AUTOMAP_AMBIGUOUS,

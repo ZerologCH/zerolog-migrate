@@ -64,13 +64,13 @@ export const App: React.FC<{ forcedMode?: AppMode }> = ({ forcedMode }) => {
     mode === 'offline'
       ? [
           { id: 'planner', label: 'Offline-Planer' },
-          { id: 'compatibility', label: 'Kompatibilitaet & Grenzen' },
+          { id: 'compatibility', label: 'Kompatibilität & Grenzen' },
           { id: 'download', label: 'Download-Hub' },
         ]
       : [
           { id: 'wizard', label: 'Migrations-Wizard' },
           { id: 'dashboard', label: 'Live-Dashboard' },
-          { id: 'compatibility', label: 'Kompatibilitaet & Grenzen' },
+          { id: 'compatibility', label: 'Kompatibilität & Grenzen' },
           { id: 'download', label: 'Download-Hub' },
         ];
 
@@ -83,21 +83,38 @@ export const App: React.FC<{ forcedMode?: AppMode }> = ({ forcedMode }) => {
         onSelectView={setActiveView}
         theme={theme}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-        coreVersion={coreVersion}
       />
 
       <main className="app-main">
         {activeView === 'compatibility' ? (
-          <CompatibilityAndLimits />
+          <>
+            <header className="page-hero">
+              <h1>Kompatibilität und Grenzen</h1>
+              <p>Was im Lab geprüft ist, was blockiert und wie der Rückweg aussieht.</p>
+            </header>
+            <CompatibilityAndLimits />
+          </>
         ) : activeView === 'download' ? (
-          <DownloadHub />
+          <>
+            <header className="page-hero">
+              <h1>Download-Hub</h1>
+              <p>Den lokalen Runner für echte Migrationen per Docker starten.</p>
+            </header>
+            <DownloadHub />
+          </>
         ) : mode === 'offline' && offlineAdapter ? (
-          <OfflinePlanner
-            adapter={offlineAdapter}
-            wasmReady={wasmReady}
-            wasmError={wasmError}
-            onOpenCompatibility={() => setActiveView('compatibility')}
-          />
+          <>
+            <section className="page-hero">
+              <h1>VMware-zu-Proxmox-Migrationsplaner</h1>
+              <p>Migrationen von VMware vSphere nach Proxmox VE lokal im Browser planen.</p>
+            </section>
+            <OfflinePlanner
+              adapter={offlineAdapter}
+              wasmReady={wasmReady}
+              wasmError={wasmError}
+              onOpenCompatibility={() => setActiveView('compatibility')}
+            />
+          </>
         ) : runnerApi ? (
           <RunnerApp
             api={runnerApi}
@@ -108,32 +125,36 @@ export const App: React.FC<{ forcedMode?: AppMode }> = ({ forcedMode }) => {
       </main>
 
       <footer className="app-footer">
-        <div className="app-footer-inner">
-          <span>
-            ZeroLog Migrate |{' '}
-            {mode === 'offline'
-              ? 'Reine Browser-Ausfuehrung ueber WebAssembly (0 Upload, 0 Telemetrie)'
-              : 'Lokaler Runner auf 127.0.0.1'}
-          </span>
-          <span>
-            Open Source (
+        <div className="container app-footer-inner">
+          <div>
+            ZeroLog Migrate · {mode === 'offline' ? 'Offline-Planer' : 'lokaler Runner auf 127.0.0.1'}
+            {coreVersion ? (
+              <>
+                {' '}
+                · <code data-testid="core-version-badge">Core {coreVersion}</code>
+              </>
+            ) : null}{' '}
+            · Schema v1
+          </div>
+          <div className="footer-links">
+            <a href="https://zerolog.ch" target="_blank" rel="noopener noreferrer">
+              zerolog.ch
+            </a>
             <a
               href="https://github.com/ZerologCH/zerolog-migrate/blob/main/LICENSE"
               target="_blank"
               rel="noopener noreferrer"
             >
-              <strong>MIT-Lizenz</strong>
+              MIT-Lizenz
             </a>
-            ) |{' '}
             <a
               href="https://github.com/ZerologCH/zerolog-migrate"
               target="_blank"
               rel="noopener noreferrer"
               data-testid="footer-github-link"
             >
-              github.com/ZerologCH/zerolog-migrate
-            </a>{' '}
-            |{' '}
+              GitHub
+            </a>
             <a
               href="https://github.com/ZerologCH/zerolog-migrate/commits/main"
               target="_blank"
@@ -141,18 +162,16 @@ export const App: React.FC<{ forcedMode?: AppMode }> = ({ forcedMode }) => {
               data-testid="footer-changelog-link"
             >
               Changelog
-            </a>{' '}
-            |{' '}
+            </a>
             <a
               href="https://github.com/ZerologCH/zerolog-migrate/issues"
               target="_blank"
               rel="noopener noreferrer"
               data-testid="footer-issues-link"
             >
-              Issues
-            </a>{' '}
-            | Schema v1
-          </span>
+              Fehler melden
+            </a>
+          </div>
         </div>
       </footer>
     </div>

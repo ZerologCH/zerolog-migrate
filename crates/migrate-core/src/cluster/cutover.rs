@@ -120,7 +120,7 @@ pub fn plan_cutover(plan: &MigrationPlan) -> CutoverPlan {
                 plan.plan_id.clone(),
                 "plan",
                 format!(
-                    "{} VMs gehoeren keiner Migrationsgruppe an und bilden die letzte Welle 'ungrouped'.",
+                    "{} VMs gehören keiner Migrationsgruppe an und bilden die letzte Welle 'ungrouped'.",
                     ungrouped.len()
                 ),
                 "Die VMs haben keine oder eine unbekannte 'migration_group_id'.",
@@ -231,12 +231,12 @@ pub fn plan_cutover(plan: &MigrationPlan) -> CutoverPlan {
                 group_id.clone(),
                 "wave",
                 format!(
-                    "Welle '{name}' ueberschreitet das Downtime-Fenster: geschaetzt {} Min. bei erlaubten {} Min. (auch mit dem besten Modus).",
+                    "Welle '{name}' überschreitet das Downtime-Fenster: geschätzt {} Min. bei erlaubten {} Min. (auch mit dem besten Modus).",
                     best.div_ceil(60),
                     settings.max_wave_downtime_minutes
                 ),
-                "Die Disk-Menge der Welle ist fuer Bandbreite, Streams und Importrate zu gross.",
-                "Welle aufteilen, Bandbreite/Streams erhoehen oder das Fenster verlaengern.",
+                "Die Disk-Menge der Welle ist für Bandbreite, Streams und Importrate zu gross.",
+                "Welle aufteilen, Bandbreite/Streams erhöhen oder das Fenster verlängern.",
             ));
         }
 
@@ -287,10 +287,10 @@ pub fn plan_cutover(plan: &MigrationPlan) -> CutoverPlan {
             plan.plan_id.clone(),
             "plan",
             format!(
-                "Fuer {unknown_cbt} VMs ist der CBT-Status unbekannt; CBT wird beim Pre-Copy aktiviert."
+                "Für {unknown_cbt} VMs ist der CBT-Status unbekannt; CBT wird beim Pre-Copy aktiviert."
             ),
-            "Der Inventar-Import enthaelt keine Angabe zu Changed Block Tracking.",
-            "Fuer Warm-Migration CBT pro VM pruefen; ohne CBT faellt der Runner auf Cold zurueck.",
+            "Der Inventar-Import enthält keine Angabe zu Changed Block Tracking.",
+            "Für Warm-Migration CBT pro VM prüfen; ohne CBT fällt der Runner auf Cold zurück.",
         ));
     }
     if !no_disk.is_empty() {
@@ -299,7 +299,7 @@ pub fn plan_cutover(plan: &MigrationPlan) -> CutoverPlan {
             plan.plan_id.clone(),
             "plan",
             format!(
-                "Fuer {} VMs fehlt die Disk-Groesse; ihre Transferzeit wird mit 0 geschaetzt ({}).",
+                "Für {} VMs fehlt die Disk-Grösse; ihre Transferzeit wird mit 0 geschätzt ({}).",
                 no_disk.len(),
                 no_disk
                     .iter()
@@ -308,8 +308,8 @@ pub fn plan_cutover(plan: &MigrationPlan) -> CutoverPlan {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            "Das Inventar enthaelt keine virtuelle Disk-Groesse fuer diese VMs.",
-            "Inventar mit Disk-Groessen erneut importieren.",
+            "Das Inventar enthält keine virtuelle Disk-Grösse für diese VMs.",
+            "Inventar mit Disk-Grössen erneut importieren.",
         ));
     }
 

@@ -30,7 +30,7 @@ pub fn parse_vmx(raw: &str, limits: &ParserLimits) -> Result<ParseResult, CoreEr
             return Err(CoreError::ParserLimitExceeded {
                 code: crate::diagnostics::MIG_PARSE_LIMIT_EXCEEDED.to_string(),
                 message: format!(
-                    "VMX-Datei ueberschreitet das Zeilenlimit ({} Zeilen).",
+                    "VMX-Datei überschreitet das Zeilenlimit ({} Zeilen).",
                     limits.max_rows_per_sheet
                 ),
             });
@@ -47,11 +47,11 @@ pub fn parse_vmx(raw: &str, limits: &ParserLimits) -> Result<ParseResult, CoreEr
                 format!("vmx:line-{}", line_idx + 1),
                 "parser",
                 format!(
-                    "VMX-Zeile {} konnte nicht als Schluessel=Wert geparst werden.",
+                    "VMX-Zeile {} konnte nicht als Schlüssel=Wert geparst werden.",
                     line_idx + 1
                 ),
                 "Fehlendes '='-Trennzeichen in der Konfigurationszeile.",
-                "Syntax der .vmx-Datei pruefen.",
+                "Syntax der .vmx-Datei prüfen.",
             ));
             continue;
         };
@@ -64,7 +64,7 @@ pub fn parse_vmx(raw: &str, limits: &ParserLimits) -> Result<ParseResult, CoreEr
     if kv.is_empty() {
         return Err(CoreError::ParseError {
             format: "vmx".to_string(),
-            message: "VMX-Datei enthaelt keine gueltigen Konfigurationszeilen.".to_string(),
+            message: "VMX-Datei enthält keine gültigen Konfigurationszeilen.".to_string(),
         });
     }
 
@@ -236,7 +236,7 @@ pub fn parse_vmx(raw: &str, limits: &ParserLimits) -> Result<ParseResult, CoreEr
                 format!(
                     "Externe Disk-Referenz '{fname}' in VMX-Datei erkannt (Datei wird offline nicht geladen)."
                 ),
-                "Der Pfad verweist ausserhalb des lokalen VM-Verzeichnisses oder enthaelt Pfadtrennzeichen.",
+                "Der Pfad verweist ausserhalb des lokalen VM-Verzeichnisses oder enthält Pfadtrennzeichen.",
                 "Disk-Pfad vor einer realen Migration verifizieren; Symlinks und Parent-Traversals werden im Runner blockiert.",
             ));
             Some(fname.clone())

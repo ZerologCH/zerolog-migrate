@@ -239,7 +239,7 @@ pub fn build_plan_from_tables(
             return Err(CoreError::ParserLimitExceeded {
                 code: MIG_PARSE_LIMIT_EXCEEDED.to_string(),
                 message: format!(
-                    "Tabellenblatt '{}' ueberschreitet das Zeilenlimit ({} > {}).",
+                    "Tabellenblatt '{}' überschreitet das Zeilenlimit ({} > {}).",
                     table.kind.as_str(),
                     table.rows.len(),
                     limits.max_rows_per_sheet
@@ -260,8 +260,8 @@ pub fn build_plan_from_tables(
             "rvtools-import",
             "parser",
             "Pflicht-Tabellenblatt 'vInfo' fehlt im RVTools-Import.",
-            "Ohne 'vInfo' koennen keine VMs, eindeutigen IDs, RAM/CPU-Daten und Firmware-Werte ermittelt werden.",
-            "RVTools-Export vollstaendig mit mindestens 'vInfo' (ideal zusaetzlich 'vDisk', 'vNetwork', 'vSnapshot') bereitstellen.",
+            "Ohne 'vInfo' können keine VMs, eindeutigen IDs, RAM/CPU-Daten und Firmware-Werte ermittelt werden.",
+            "RVTools-Export vollständig mit mindestens 'vInfo' (ideal zusätzlich 'vDisk', 'vNetwork', 'vSnapshot') bereitstellen.",
         ));
         return Err(CoreError::ParseError {
             format: format_name.to_string(),
@@ -294,11 +294,11 @@ pub fn build_plan_from_tables(
                     format!("vInfo:row-{}", row_num + 2),
                     "parser",
                     format!(
-                        "Zeile {} in vInfo hat keinen VM-Namen und wurde uebersprungen.",
+                        "Zeile {} in vInfo hat keinen VM-Namen und wurde übersprungen.",
                         row_num + 2
                     ),
-                    "Leere oder unvollstaendige Zeile im Export.",
-                    "Exportzeile pruefen, falls eine VM erwartet wurde.",
+                    "Leere oder unvollständige Zeile im Export.",
+                    "Exportzeile prüfen, falls eine VM erwartet wurde.",
                 ));
                 continue;
             };
@@ -307,7 +307,7 @@ pub fn build_plan_from_tables(
                 return Err(CoreError::ParserLimitExceeded {
                     code: MIG_PARSE_LIMIT_EXCEEDED.to_string(),
                     message: format!(
-                        "Maximale Anzahl VMs ({}) im Parser ueberschritten.",
+                        "Maximale Anzahl VMs ({}) im Parser überschritten.",
                         limits.max_vms
                     ),
                 });
@@ -340,9 +340,9 @@ pub fn build_plan_from_tables(
                     stable_id.clone(),
                     "vm",
                     format!(
-                        "Doppelte stabile VM-ID '{colliding_id}' fuer VM '{vm_name}' erkannt; Eintraege wurden nicht zusammengefuehrt."
+                        "Doppelte stabile VM-ID '{colliding_id}' für VM '{vm_name}' erkannt; Einträge wurden nicht zusammengeführt."
                     ),
-                    "Mehrere vInfo-Zeilen tragen dieselbe VM-ID (moeglicherweise kombinierter Export ohne VI SDK UUID).",
+                    "Mehrere vInfo-Zeilen tragen dieselbe VM-ID (möglicherweise kombinierter Export ohne VI SDK UUID).",
                     "Export mit eindeutiger 'VI SDK UUID' und 'VM ID' erstellen und Duplikate bereinigen.",
                 ));
             }
@@ -552,7 +552,7 @@ pub fn build_plan_from_tables(
                         format!(
                             "Mehrere VMs teilen sich den Anzeigenamen '{vm_name}' ohne eindeutige stabile VM-ID."
                         ),
-                        "RVTools-Export enthaelt Namensduplikate ohne vollstaendige 'VM ID'/'VM UUID'/'VI SDK UUID'. Eintraege werden nicht zusammengefuehrt.",
+                        "RVTools-Export enthält Namensduplikate ohne vollständige 'VM ID'/'VM UUID'/'VI SDK UUID'. Einträge werden nicht zusammengeführt.",
                         "RVTools mit den Spalten 'VM ID', 'VM UUID' und 'VI SDK UUID' neu exportieren, damit jede VM eindeutig identifiziert wird.",
                     ));
                 }
@@ -584,7 +584,7 @@ pub fn build_plan_from_tables(
                         "Mehrdeutige VM-ID '{m}' in {sheet_name} (Zeile {row_num}); Zuordnung abgelehnt."
                     ),
                     "Mehrere VMs tragen dieselbe Object-ID ohne unterscheidende VI SDK UUID.",
-                    "Spalte 'VI SDK UUID' in allen Tabellenblaettern mitexportieren.",
+                    "Spalte 'VI SDK UUID' in allen Tabellenblättern mitexportieren.",
                 ));
                 return None;
             }
@@ -608,8 +608,8 @@ pub fn build_plan_from_tables(
                     format!(
                         "Mehrdeutiger VM-Name '{name}' in {sheet_name} (Zeile {row_num}) ohne eindeutige VM-ID; Zeile wird nicht zugewiesen."
                     ),
-                    "Es existieren mehrere VMs mit demselben Namen und die Zeile enthaelt keine eindeutige VM-ID.",
-                    "RVTools-Export mit 'VM ID' und 'VI SDK UUID' auf allen Blaettern erstellen.",
+                    "Es existieren mehrere VMs mit demselben Namen und die Zeile enthält keine eindeutige VM-ID.",
+                    "RVTools-Export mit 'VM ID' und 'VI SDK UUID' auf allen Blättern erstellen.",
                 ));
                 return None;
             }
@@ -1447,8 +1447,8 @@ fn parse_rules_tables(
                     MIG_PARSE_PARTIAL_DATA,
                     label,
                     "parser",
-                    format!("DRS-Regel '{name}' hat einen unbekannten Typ '{type_raw}' und wurde uebersprungen."),
-                    "Der Regeltyp enthaelt weder 'affinity' noch 'anti' oder 'host'.",
+                    format!("DRS-Regel '{name}' hat einen unbekannten Typ '{type_raw}' und wurde übersprungen."),
+                    "Der Regeltyp enthält weder 'affinity' noch 'anti' oder 'host'.",
                     "Regel im Cluster-Planer manuell anlegen.",
                 ));
                 continue;
@@ -1499,7 +1499,7 @@ fn parse_rules_tables(
                         "parser",
                         format!("VM '{vm_name}' aus DRS-Regel '{name}' ist nicht im vInfo-Blatt enthalten und wird ignoriert."),
                         "Die Regel verweist auf eine VM ausserhalb des Exports.",
-                        "Export vervollstaendigen oder die Regel pruefen.",
+                        "Export vervollständigen oder die Regel prüfen.",
                     )),
                 }
             }

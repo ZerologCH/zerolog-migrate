@@ -16,7 +16,7 @@ pub fn parse_rvtools_csv_bundle(
     if files.is_empty() {
         return Err(CoreError::ParseError {
             format: "rvtools_csv".to_string(),
-            message: "Keine CSV-Dateien fuer den Import uebergeben.".to_string(),
+            message: "Keine CSV-Dateien für den Import übergeben.".to_string(),
         });
     }
 
@@ -25,7 +25,7 @@ pub fn parse_rvtools_csv_bundle(
         return Err(CoreError::ParserLimitExceeded {
             code: MIG_PARSE_LIMIT_EXCEEDED.to_string(),
             message: format!(
-                "CSV-Gesamtgroesse ({total_bytes} Bytes) ueberschreitet das Limit ({} Bytes).",
+                "CSV-Gesamtgrösse ({total_bytes} Bytes) überschreitet das Limit ({} Bytes).",
                 limits.max_input_bytes
             ),
         });
@@ -42,8 +42,8 @@ pub fn parse_rvtools_csv_bundle(
                 filename.to_string(),
                 "parser",
                 format!("Datei '{filename}' wurde mit Windows-1252-Fallback dekodiert."),
-                "Die CSV-Datei war kein gueltiges UTF-8/UTF-16 und wurde deterministisch als Windows-1252 interpretiert.",
-                "Sonderzeichen in VM- oder Datastore-Namen pruefen; bei Bedarf Export als UTF-8 wiederholen.",
+                "Die CSV-Datei war kein gültiges UTF-8/UTF-16 und wurde deterministisch als Windows-1252 interpretiert.",
+                "Sonderzeichen in VM- oder Datastore-Namen prüfen; bei Bedarf Export als UTF-8 wiederholen.",
             ));
         }
 
@@ -77,7 +77,7 @@ pub fn parse_rvtools_csv_bundle(
                 return Err(CoreError::ParserLimitExceeded {
                     code: MIG_PARSE_LIMIT_EXCEEDED.to_string(),
                     message: format!(
-                        "CSV-Datei '{filename}' ueberschreitet das Zeilenlimit von {} Zeilen.",
+                        "CSV-Datei '{filename}' überschreitet das Zeilenlimit von {} Zeilen.",
                         limits.max_rows_per_sheet
                     ),
                 });

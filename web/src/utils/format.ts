@@ -125,7 +125,7 @@ export function vmPhaseLabel(phase: VmPhase): string {
     VALIDATED: 'Validiert',
     AWAITING_APPROVAL: 'Freigabe offen',
     QUEUED: 'Wartend',
-    PREFLIGHT: 'Vorpruefung',
+    PREFLIGHT: 'Vorprüfung',
     SHUTDOWN: 'Herunterfahren',
     EXPORT: 'Export',
     BACKUP: 'Backup',
@@ -135,7 +135,7 @@ export function vmPhaseLabel(phase: VmPhase): string {
     VERIFY_ISOLATED: 'Isolierter Test',
     AWAITING_CUTOVER: 'Cutover offen',
     CUTOVER: 'Cutover',
-    VERIFY_SERVICE: 'Dienstpruefung',
+    VERIFY_SERVICE: 'Dienstprüfung',
     AWAITING_ACCEPTANCE: 'Abnahme offen',
     COMPLETED: 'Abgeschlossen',
     PAUSE_REQUESTED: 'Pause angefordert',
@@ -143,10 +143,10 @@ export function vmPhaseLabel(phase: VmPhase): string {
     CANCEL_REQUESTED: 'Abbruch angefordert',
     CANCELLED: 'Abgebrochen',
     FAILED: 'Fehlgeschlagen',
-    RECOVERY_REQUIRED: 'Klaerung noetig',
+    RECOVERY_REQUIRED: 'Klärung nötig',
     ROLLBACK_REQUESTED: 'Rollback angefordert',
     ROLLING_BACK: 'Rollback aktiv',
-    ROLLED_BACK: 'Zurueckgerollt',
+    ROLLED_BACK: 'Zurückgerollt',
   };
   return map[phase];
 }

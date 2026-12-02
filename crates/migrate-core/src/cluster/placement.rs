@@ -326,8 +326,8 @@ pub fn solve_placement(plan: &MigrationPlan) -> PlacementResult {
             MIG_PLACE_NO_CLUSTER,
             plan.plan_id.clone(),
             "plan",
-            "Kein Ziel-Cluster fuer die Platzierung konfiguriert.",
-            "Der Plan enthaelt keine 'cluster_placement'-Konfiguration.",
+            "Kein Ziel-Cluster für die Platzierung konfiguriert.",
+            "Der Plan enthält keine 'cluster_placement'-Konfiguration.",
             "Nodes mit RAM, vCPU und Storage im Cluster-Planer erfassen.",
         ));
         return PlacementResult {
@@ -380,10 +380,10 @@ pub fn solve_placement(plan: &MigrationPlan) -> PlacementResult {
                     r.rule_id.clone(),
                     "rule",
                     format!(
-                        "Regel '{}' verweist auf unbekannte oder nicht ausgewaehlte VM '{id}'.",
+                        "Regel '{}' verweist auf unbekannte oder nicht ausgewählte VM '{id}'.",
                         r.name
                     ),
-                    "Die VM-ID ist nicht im Plan vorhanden oder die VM ist nicht fuer die Migration ausgewaehlt.",
+                    "Die VM-ID ist nicht im Plan vorhanden oder die VM ist nicht für die Migration ausgewählt.",
                     "Regel anpassen oder die VM in die Auswahl aufnehmen; die ID wird ignoriert.",
                 )),
             }
@@ -490,8 +490,8 @@ pub fn solve_placement(plan: &MigrationPlan) -> PlacementResult {
                     "Vorgegebener Ziel-Node '{tn}' von VM '{}' ist nicht im Cluster-Planer vorhanden; Vorgabe wird ignoriert.",
                     vm.name
                 ),
-                "Der Node-Name stimmt mit keinem Node der Platzierungskonfiguration ueberein.",
-                "Node-Namen pruefen oder die Vorgabe entfernen.",
+                "Der Node-Name stimmt mit keinem Node der Platzierungskonfiguration überein.",
+                "Node-Namen prüfen oder die Vorgabe entfernen.",
             )),
         }
     }
@@ -532,7 +532,7 @@ pub fn solve_placement(plan: &MigrationPlan) -> PlacementResult {
                     if us.len() < before {
                         // Zwei anti-affine VMs liegen in derselben Affinity-Gruppe.
                         let msg = format!(
-                            "Regel '{}' (Anti-Affinity) widerspricht einer harten Affinity-Regel: mindestens zwei VMs muessen gleichzeitig zusammen und getrennt laufen.",
+                            "Regel '{}' (Anti-Affinity) widerspricht einer harten Affinity-Regel: mindestens zwei VMs müssen gleichzeitig zusammen und getrennt laufen.",
                             r.name
                         );
                         diags.push(diagnostics::blocker(
@@ -541,7 +541,7 @@ pub fn solve_placement(plan: &MigrationPlan) -> PlacementResult {
                             "rule",
                             msg.clone(),
                             "Harte Affinity und harte Anti-Affinity betreffen dieselben VMs.",
-                            "Eine der beiden Regeln entfernen oder auf 'should' abschwaechen.",
+                            "Eine der beiden Regeln entfernen oder auf 'should' abschwächen.",
                         ));
                         for &ui in &us {
                             if units[ui].conflict.is_none() {
@@ -559,7 +559,7 @@ pub fn solve_placement(plan: &MigrationPlan) -> PlacementResult {
                                 r.name,
                                 us.len()
                             ),
-                            "Mehr VMs in einer harten Anti-Affinity-Gruppe als Nodes verfuegbar sind.",
+                            "Mehr VMs in einer harten Anti-Affinity-Gruppe als Nodes verfügbar sind.",
                             "Weitere Nodes bereitstellen oder die Gruppe verkleinern.",
                         ));
                     }
@@ -591,7 +591,7 @@ pub fn solve_placement(plan: &MigrationPlan) -> PlacementResult {
                             r.name
                         ),
                         "In der HA-Richtlinie fehlt ein Host-Mapping.",
-                        "Host-Mapping fuer den Quell-Host ergaenzen.",
+                        "Host-Mapping für den Quell-Host ergänzen.",
                     ));
                 }
                 let mut set: BTreeSet<usize> = BTreeSet::new();
@@ -608,8 +608,8 @@ pub fn solve_placement(plan: &MigrationPlan) -> PlacementResult {
                                 "Node '{nname}' der Regel '{}' ist nicht im Cluster-Planer vorhanden; er wird ignoriert.",
                                 r.name
                             ),
-                            "Der Node-Name stimmt mit keinem Node der Platzierungskonfiguration ueberein.",
-                            "Node-Namen in der Regel pruefen.",
+                            "Der Node-Name stimmt mit keinem Node der Platzierungskonfiguration überein.",
+                            "Node-Namen in der Regel prüfen.",
                         )),
                     }
                 }
@@ -620,11 +620,11 @@ pub fn solve_placement(plan: &MigrationPlan) -> PlacementResult {
                             r.rule_id.clone(),
                             "rule",
                             format!(
-                                "Regel '{}' enthaelt keinen gueltigen Ziel-Node und wird ignoriert.",
+                                "Regel '{}' enthält keinen gültigen Ziel-Node und wird ignoriert.",
                                 r.name
                             ),
                             "Alle genannten Nodes sind unbekannt oder nicht zugeordnet.",
-                            "Gueltige Ziel-Nodes oder ein Host-Mapping hinterlegen.",
+                            "Gültige Ziel-Nodes oder ein Host-Mapping hinterlegen.",
                         ));
                     }
                     continue;
@@ -684,7 +684,7 @@ pub fn solve_placement(plan: &MigrationPlan) -> PlacementResult {
                         "rule",
                         msg.clone(),
                         "Vorgegebene Ziel-Nodes widersprechen einer harten Anti-Affinity-Regel.",
-                        "Eine der Node-Vorgaben entfernen oder aendern.",
+                        "Eine der Node-Vorgaben entfernen oder ändern.",
                     ));
                     if units[ui].conflict.is_none() {
                         units[ui].conflict = Some(msg);
@@ -764,7 +764,7 @@ pub fn solve_placement(plan: &MigrationPlan) -> PlacementResult {
                 ui,
                 (
                     MIG_PLACE_NO_NODES.to_string(),
-                    "Kein Online-Node im Ziel-Cluster verfuegbar.".to_string(),
+                    "Kein Online-Node im Ziel-Cluster verfügbar.".to_string(),
                 ),
             );
             continue;
@@ -793,7 +793,7 @@ pub fn solve_placement(plan: &MigrationPlan) -> PlacementResult {
                 ui,
                 (
                     MIG_PLACE_RULE_CONFLICT.to_string(),
-                    "Harte Anti-Affinity belegt bereits alle zulaessigen Nodes mit anderen Gruppenmitgliedern."
+                    "Harte Anti-Affinity belegt bereits alle zulässigen Nodes mit anderen Gruppenmitgliedern."
                         .to_string(),
                 ),
             );
@@ -818,7 +818,7 @@ pub fn solve_placement(plan: &MigrationPlan) -> PlacementResult {
                     (
                         MIG_PLACE_NO_CAPACITY.to_string(),
                         format!(
-                            "Kein zulaessiger Node hat genug freie Kapazitaet (RAM {} MiB, {} vCPU, {} GiB Storage).",
+                            "Kein zulässiger Node hat genug freie Kapazität (RAM {} MiB, {} vCPU, {} GiB Storage).",
                             u.ram, u.vcpu, u.stor
                         ),
                     ),
@@ -880,9 +880,9 @@ pub fn solve_placement(plan: &MigrationPlan) -> PlacementResult {
             match up.code.as_str() {
                 MIG_PLACE_NO_NODES => "Mindestens einen Online-Node im Cluster-Planer hinterlegen.",
                 MIG_PLACE_RULE_CONFLICT => {
-                    "Konfliktierende Affinity-Regeln oder Node-Vorgaben aufloesen."
+                    "Konfliktierende Affinity-Regeln oder Node-Vorgaben auflösen."
                 }
-                _ => "Weitere Nodes oder mehr Kapazitaet bereitstellen bzw. Overcommit anpassen.",
+                _ => "Weitere Nodes oder mehr Kapazität bereitstellen bzw. Overcommit anpassen.",
             },
         ));
     }
@@ -1027,7 +1027,7 @@ fn n_plus_one(
                 MIG_PLACE_N1_VIOLATION,
                 pid.clone(),
                 "cluster",
-                "N+1 ist nicht moeglich: weniger als zwei Online-Nodes im Ziel-Cluster.",
+                "N+1 ist nicht möglich: weniger als zwei Online-Nodes im Ziel-Cluster.",
                 "Ohne zweiten Node kann beim Ausfall eines Nodes keine VM neu gestartet werden.",
                 "Mindestens zwei Online-Nodes bereitstellen oder 'N+1 erforderlich' bewusst abschalten.",
             ));
@@ -1053,12 +1053,12 @@ fn n_plus_one(
                     pid.clone(),
                     "cluster",
                     format!(
-                        "N+1 verletzt: Nach Ausfall des groessten Nodes ('{}') reicht die Kapazitaet nicht ({}).",
+                        "N+1 verletzt: Nach Ausfall des grössten Nodes ('{}') reicht die Kapazität nicht ({}).",
                         largest.map(|l| ctx.nodes[l].name.as_str()).unwrap_or("-"),
                         short.join("; ")
                     ),
-                    "Der Gesamtbedarf liegt ueber der Summe aller Node-Kapazitaeten abzueglich des groessten Nodes.",
-                    "Weitere Nodes hinzufuegen, VMs verkleinern oder Overcommit/Reserve anpassen.",
+                    "Der Gesamtbedarf liegt über der Summe aller Node-Kapazitäten abzüglich des grössten Nodes.",
+                    "Weitere Nodes hinzufügen, VMs verkleinern oder Overcommit/Reserve anpassen.",
                 ));
             }
             let bad: Vec<&NodeFailureSimulation> = sims.iter().filter(|s| !s.evacuable).collect();
@@ -1081,8 +1081,8 @@ fn n_plus_one(
                         "N+1 verletzt: Beim Ausfall folgender Nodes lassen sich nicht alle VMs neu platzieren: {}.",
                         names.join(", ")
                     ),
-                    "Die verbleibenden Nodes haben nicht genug freie Kapazitaet oder Anti-Affinity/Host-Regeln verhindern die Verteilung.",
-                    "Auslastung gleichmaessiger verteilen, Kapazitaet erweitern oder Regeln lockern.",
+                    "Die verbleibenden Nodes haben nicht genug freie Kapazität oder Anti-Affinity/Host-Regeln verhindern die Verteilung.",
+                    "Auslastung gleichmässiger verteilen, Kapazität erweitern oder Regeln lockern.",
                 ));
             }
         }

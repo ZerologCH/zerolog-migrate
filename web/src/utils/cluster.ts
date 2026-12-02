@@ -69,7 +69,7 @@ export function usagePercent(used: number, capacity: number): number {
   return Math.round((used / capacity) * 100);
 }
 
-/** Kennung fuer "Ergebnis veraltet": alles, was die Platzierung beeinflusst. */
+/** Kennung für "Ergebnis veraltet": alles, was die Platzierung beeinflusst. */
 export function placementInputSignature(plan: MigrationPlan): string {
   return JSON.stringify([
     plan.cluster_placement ?? null,
@@ -103,13 +103,13 @@ export function haInputSignature(plan: MigrationPlan, pveMajor: number): string 
 export function ruleKindLabel(kind: PlacementRuleKind): string {
   switch (kind) {
     case 'vm_vm_anti_affinity':
-      return 'VM-VM Anti-Affinitaet (getrennt)';
+      return 'VM-VM Anti-Affinität (getrennt)';
     case 'vm_vm_affinity':
-      return 'VM-VM Affinitaet (zusammen)';
+      return 'VM-VM Affinität (zusammen)';
     case 'vm_host_affinity':
-      return 'VM-Host Affinitaet (nur auf Nodes)';
+      return 'VM-Host Affinität (nur auf Nodes)';
     case 'vm_host_anti_affinity':
-      return 'VM-Host Anti-Affinitaet (nicht auf Nodes)';
+      return 'VM-Host Anti-Affinität (nicht auf Nodes)';
   }
 }
 
@@ -140,7 +140,7 @@ export function nextRuleId(existing: string[]): string {
 }
 
 /**
- * CSV-Zelle mit Anfuehrungszeichen nach RFC 4180. Texte, die mit =, +, - oder @ beginnen,
+ * CSV-Zelle mit Anführungszeichen nach RFC 4180. Texte, die mit =, +, - oder @ beginnen,
  * erhalten ein vorangestelltes Apostroph, damit Tabellenkalkulationen sie nicht als Formel lesen.
  */
 export function csvCell(value: string | number | boolean | null | undefined): string {

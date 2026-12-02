@@ -108,7 +108,7 @@ fn node_of(res: &migrate_core::cluster::PlacementResult, id: &str) -> String {
     res.assignments
         .iter()
         .find(|a| a.stable_id.ends_with(id))
-        .unwrap_or_else(|| panic!("keine Zuweisung fuer {id}"))
+        .unwrap_or_else(|| panic!("keine Zuweisung für {id}"))
         .node
         .clone()
 }

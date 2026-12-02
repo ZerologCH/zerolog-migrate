@@ -23,9 +23,9 @@ const SETTING_FIELDS: { key: NumericKey; label: string; min: number }[] = [
   { key: 'parallel_streams', label: 'Parallele Streams je Welle', min: 1 },
   { key: 'target_import_mbps', label: 'Importrate Runner zu PVE (Mbit/s)', min: 1 },
   { key: 'max_wave_downtime_minutes', label: 'Maximale Downtime je Welle (min)', min: 1 },
-  { key: 'change_rate_percent_per_day', label: 'Aenderungsrate der Disks (% pro Tag)', min: 0 },
+  { key: 'change_rate_percent_per_day', label: 'Änderungsrate der Disks (% pro Tag)', min: 0 },
   { key: 'warm_sync_interval_minutes', label: 'Abstand letzter Delta-Sync (min)', min: 1 },
-  { key: 'boot_overhead_minutes', label: 'Shutdown, Boot und Pruefung je VM (min)', min: 0 },
+  { key: 'boot_overhead_minutes', label: 'Shutdown, Boot und Prüfung je VM (min)', min: 0 },
 ];
 
 function modeLabel(mode: ExecutionMode): string {
@@ -33,7 +33,7 @@ function modeLabel(mode: ExecutionMode): string {
 }
 
 function windowText(exceeds: boolean): string {
-  return exceeds ? 'Fenster ueberschritten' : 'im Fenster';
+  return exceeds ? 'Fenster überschritten' : 'im Fenster';
 }
 
 const Timeline: React.FC<{ cutover: CutoverPlan }> = ({ cutover }) => {
@@ -60,7 +60,7 @@ const Timeline: React.FC<{ cutover: CutoverPlan }> = ({ cutover }) => {
               <span className="muted" style={{ fontSize: 12 }}>
                 {formatDuration(w.start_offset_seconds)} bis {formatDuration(w.end_offset_seconds)}{' '}
                 ({modeLabel(w.recommended_mode)}
-                {exceeds ? ', Fenster ueberschritten' : ''})
+                {exceeds ? ', Fenster überschritten' : ''})
               </span>
             </div>
           </div>
@@ -110,14 +110,14 @@ const WaveRows: React.FC<{
     {expanded ? (
       <tr>
         <td colSpan={9}>
-          <div className="table-scroll">
+          <div className="table-scroll" tabIndex={0}>
             <table className="data-table" data-testid={`wave-vms-${w.group_id}`}>
               <caption className="sr-only">VM-Details der Welle {w.name}</caption>
               <thead>
                 <tr>
                   <th scope="col">VM</th>
                   <th scope="col">Disk-Volumen</th>
-                  <th scope="col">Warm moeglich</th>
+                  <th scope="col">Warm möglich</th>
                   <th scope="col">Stream</th>
                   <th scope="col">Start (Cold)</th>
                   <th scope="col">Cold</th>
@@ -161,7 +161,7 @@ export const CutoverPanel: React.FC<CutoverPanelProps> = ({
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
   if (!plan) {
-    return <div className="empty-state">Bitte laden Sie zuerst ein Inventar unter Schritt 1.</div>;
+    return <div className="empty-state">Noch kein Inventar geladen. Importieren Sie es in Schritt 1 (Dateiimport).</div>;
   }
 
   const settings = plan.cutover_planning ?? defaultCutoverSettings();
@@ -206,7 +206,7 @@ export const CutoverPanel: React.FC<CutoverPanelProps> = ({
         <div className="alert alert-info" role="note" data-testid="cutover-import-note">
           <strong>Hinweis zum Import:</strong> Auch bei Warm-Migration liegt der Import der Disks in
           Proxmox VE im Cutover-Fenster. Die PVE-Schnittstelle kann Ziel-Disks nicht blockweise
-          nachziehen. Warm verkuerzt nur die Zeit der Quell-Uebertragung, nicht den Import.
+          nachziehen. Warm verkürzt nur die Zeit der Quell-Übertragung, nicht den Import.
         </div>
 
         <h3 className="section-heading">Annahmen</h3>
@@ -250,7 +250,7 @@ export const CutoverPanel: React.FC<CutoverPanelProps> = ({
             </h3>
             {cutoverStale ? (
               <span className="badge badge-warn" data-testid="cutover-stale">
-                Ergebnis veraltet: Eingaben wurden geaendert
+                Ergebnis veraltet: Eingaben wurden geändert
               </span>
             ) : null}
           </div>
@@ -276,13 +276,13 @@ export const CutoverPanel: React.FC<CutoverPanelProps> = ({
 
           {cutover.waves.length === 0 ? (
             <div className="empty-state" style={{ marginTop: 12 }}>
-              Keine Wellen berechnet. Waehlen Sie VMs aus und ordnen Sie sie Migrationsgruppen zu.
+              Keine Wellen berechnet. Wählen Sie VMs aus und ordnen Sie sie Migrationsgruppen zu.
             </div>
           ) : (
             <>
-              <div className="table-scroll" style={{ marginTop: 12 }}>
+              <div className="table-scroll" tabIndex={0} style={{ marginTop: 12 }}>
                 <table className="data-table" data-testid="cutover-wave-table">
-                  <caption className="sr-only">Cutover-Schaetzung je Welle</caption>
+                  <caption className="sr-only">Cutover-Schätzung je Welle</caption>
                   <thead>
                     <tr>
                       <th scope="col">Welle</th>

@@ -9,6 +9,19 @@ interface DiagnosticListProps {
 
 const ORDER: DiagnosticSeverity[] = ['blocker', 'warning', 'info'];
 
+// Ab so vielen gleichen Codes wird zu einer Karte zusammengefasst; die Objekte bleiben aufklappbar.
+const GROUP_MIN = 2;
+
+function groupByCode(items: Diagnostic[]): Diagnostic[][] {
+  const groups = new Map<string, Diagnostic[]>();
+  for (const item of items) {
+    const list = groups.get(item.code);
+    if (list) list.push(item);
+    else groups.set(item.code, [item]);
+  }
+  return [...groups.values()];
+}
+
 function badgeClass(severity: DiagnosticSeverity): string {
   switch (severity) {
     case 'blocker':
@@ -56,21 +69,46 @@ export const DiagnosticList: React.FC<DiagnosticListProps> = ({
             <h3 className="section-heading">
               {severityLabel(sev)} ({items.length})
             </h3>
-            {items.map((item, idx) => (
-              <article
-                key={`${item.code}-${item.object_id}-${idx}`}
-                className="diag-item"
-              >
-                <div className="diag-item-header">
-                  <span className={badgeClass(item.severity)}>{severityLabel(item.severity)}</span>
-                  <span className="mono">{item.code}</span>
-                  <span className="badge mono">{item.object_id}</span>
-                </div>
-                <div>{item.message}</div>
-                <div className="diag-meta">Ursache: {item.cause}</div>
-                <div className="diag-meta">Massnahme: {item.remediation}</div>
-              </article>
-            ))}
+            {groupByCode(items).map((group) =>
+              group.length >= GROUP_MIN ? (
+                <article key={`${group[0]!.code}-gruppe`} className="diag-item">
+                  <div className="diag-item-header">
+                    <span className={badgeClass(sev)}>{severityLabel(sev)}</span>
+                    <span className="mono">{group[0]!.code}</span>
+                    <span className="badge">{group.length} Objekte</span>
+                  </div>
+                  <div className="diag-message">
+                    {group[0]!.message}{' '}
+                    <span className="muted">(und {group.length - 1} weitere)</span>
+                  </div>
+                  <div className="diag-meta">Ursache: {group[0]!.cause}</div>
+                  <div className="diag-meta">Massnahme: {group[0]!.remediation}</div>
+                  <details className="diag-objects">
+                    <summary>Alle {group.length} Meldungen anzeigen</summary>
+                    <ul>
+                      {group.map((item, idx) => (
+                        <li key={`${item.object_id}-${idx}`} className="badge mono" title={item.message}>
+                          {item.object_id}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                </article>
+              ) : (
+                group.map((item, idx) => (
+                  <article key={`${item.code}-${item.object_id}-${idx}`} className="diag-item">
+                    <div className="diag-item-header">
+                      <span className={badgeClass(item.severity)}>{severityLabel(item.severity)}</span>
+                      <span className="mono">{item.code}</span>
+                      <span className="badge mono">{item.object_id}</span>
+                    </div>
+                    <div className="diag-message">{item.message}</div>
+                    <div className="diag-meta">Ursache: {item.cause}</div>
+                    <div className="diag-meta">Massnahme: {item.remediation}</div>
+                  </article>
+                ))
+              ),
+            )}
           </section>
         );
       })}

@@ -117,7 +117,7 @@ pub fn assess_vmware_version(version: Option<&str>) -> CompatibilityAssessment {
             component: "vmware".to_string(),
             version: None,
             level: SupportLevel::Unverified,
-            note: "Keine VMware-Version angegeben. Kompatibilitaet muss vor dem Lauf im Ziel-Lab geprueft werden.".to_string(),
+            note: "Keine VMware-Version angegeben. Kompatibilität muss vor dem Lauf im Ziel-Lab geprüft werden.".to_string(),
         };
     };
 
@@ -126,13 +126,13 @@ pub fn assess_vmware_version(version: Option<&str>) -> CompatibilityAssessment {
             component: "vmware".to_string(),
             version: Some(ver.to_string()),
             level: SupportLevel::Unsupported,
-            note: "VMware-Versionen vor 6.5 werden nicht unterstuetzt (fehlende moderne TLS- und API-Standards).".to_string(),
+            note: "VMware-Versionen vor 6.5 werden nicht unterstützt (fehlende moderne TLS- und API-Standards).".to_string(),
         },
         Some((6, 5..=7)) | Some((7, _)) | Some((8, _)) => CompatibilityAssessment {
             component: "vmware".to_string(),
             version: Some(ver.to_string()),
             level: SupportLevel::Unverified,
-            note: "Zielversion fuer SOAP/HTTP-NFC-Export implementiert, aber noch nicht gegen ein reales Lab dieser Version abgenommen.".to_string(),
+            note: "Zielversion für SOAP/HTTP-NFC-Export implementiert, aber noch nicht gegen ein reales Lab dieser Version abgenommen.".to_string(),
         },
         _ => CompatibilityAssessment {
             component: "vmware".to_string(),
@@ -151,7 +151,7 @@ pub fn assess_proxmox_version(version: Option<&str>) -> CompatibilityAssessment 
             version: None,
             level: SupportLevel::Unverified,
             note:
-                "Keine Proxmox-VE-Version angegeben. Zielcluster muss vor dem Lauf geprueft werden."
+                "Keine Proxmox-VE-Version angegeben. Zielcluster muss vor dem Lauf geprüft werden."
                     .to_string(),
         };
     };
@@ -161,7 +161,7 @@ pub fn assess_proxmox_version(version: Option<&str>) -> CompatibilityAssessment 
             component: "proxmox_ve".to_string(),
             version: Some(ver.to_string()),
             level: SupportLevel::Unsupported,
-            note: "Proxmox VE Versionen vor 7.0 werden nicht unterstuetzt.".to_string(),
+            note: "Proxmox VE Versionen vor 7.0 werden nicht unterstützt.".to_string(),
         },
         Some((7..=9, _)) => CompatibilityAssessment {
             component: "proxmox_ve".to_string(),
@@ -198,7 +198,7 @@ pub fn assess_offline_format(format: &str) -> CompatibilityAssessment {
             component: format.to_string(),
             version: None,
             level: SupportLevel::Unverified,
-            note: "Format ist nicht in der geprueften Offline-Kompatibilitaetsmatrix enthalten."
+            note: "Format ist nicht in der geprüften Offline-Kompatibilitätsmatrix enthalten."
                 .to_string(),
         },
     }
@@ -226,7 +226,7 @@ pub fn default_compatibility_matrix() -> Vec<CompatibilityAssessment> {
             component: "migration_mode_warm".to_string(),
             version: Some("v1".to_string()),
             level: SupportLevel::Unverified,
-            note: "Warm-Migration (CBT + Snapshots, automatischer Cold-Fallback) ist im Runner implementiert, aber noch nicht gegen ein reales vCenter abgenommen; nur mit Live-Quelle (vCenter/ESXi) verfuegbar.".to_string(),
+            note: "Warm-Migration (CBT + Snapshots, automatischer Cold-Fallback) ist im Runner implementiert, aber noch nicht gegen ein reales vCenter abgenommen; nur mit Live-Quelle (vCenter/ESXi) verfügbar.".to_string(),
         },
     ]
 }

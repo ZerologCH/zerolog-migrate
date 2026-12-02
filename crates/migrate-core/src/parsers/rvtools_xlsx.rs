@@ -56,7 +56,7 @@ pub fn parse_rvtools_xlsx(bytes: &[u8], limits: &ParserLimits) -> Result<ParseRe
                 return Err(CoreError::ParserLimitExceeded {
                     code: MIG_PARSE_LIMIT_EXCEEDED.to_string(),
                     message: format!(
-                        "Tabellenblatt '{name}' ueberschreitet das Zeilenlimit von {} Zeilen.",
+                        "Tabellenblatt '{name}' überschreitet das Zeilenlimit von {} Zeilen.",
                         limits.max_rows_per_sheet
                     ),
                 });

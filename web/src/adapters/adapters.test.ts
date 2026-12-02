@@ -155,7 +155,7 @@ describe('RunnerApiAdapter session and CSRF security', () => {
       plan_digest: 'sha256:' + 'a'.repeat(64),
       vm_stable_ids: ['vc:vm-1'],
       risk_acknowledged: true,
-      reason: 'Externes Backup geprueft',
+      reason: 'Externes Backup geprüft',
     });
 
     const secondCall = fetchMock.mock.calls[1];

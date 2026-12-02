@@ -70,7 +70,7 @@ export class WasmCoreClient implements CoreClient {
         }
       };
       this.worker.onerror = (err) => {
-        const error = new Error(err.message || 'Web-Worker-Ausfuehrungsfehler');
+        const error = new Error(err.message || 'Web-Worker-Ausführungsfehler');
         for (const [, entry] of this.pending) {
           entry.reject(error);
         }

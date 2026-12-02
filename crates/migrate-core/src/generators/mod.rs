@@ -39,7 +39,7 @@ pub fn validate_vm_name(name: &str) -> Result<(), CoreError> {
         return Err(CoreError::InvalidGeneratorInput {
             field: "vm.name".to_string(),
             reason: format!(
-                "VM-Name '{name}' enthaelt unzulaessige Zeichen (erlaubt: A-Z, a-z, 0-9, '-', '.', '_')."
+                "VM-Name '{name}' enthält unzulässige Zeichen (erlaubt: A-Z, a-z, 0-9, '-', '.', '_')."
             ),
         });
     }
@@ -62,7 +62,7 @@ pub fn validate_storage_id(id: &str) -> Result<(), CoreError> {
     {
         return Err(CoreError::InvalidGeneratorInput {
             field: "storage_id".to_string(),
-            reason: format!("Ungueltige Proxmox-Storage-ID '{id}'."),
+            reason: format!("Ungültige Proxmox-Storage-ID '{id}'."),
         });
     }
     Ok(())
@@ -83,7 +83,7 @@ pub fn validate_bridge_name(bridge: &str) -> Result<(), CoreError> {
     {
         return Err(CoreError::InvalidGeneratorInput {
             field: "bridge".to_string(),
-            reason: format!("Ungueltiger Bridge-Name '{bridge}'."),
+            reason: format!("Ungültiger Bridge-Name '{bridge}'."),
         });
     }
     Ok(())
@@ -94,7 +94,7 @@ fn validate_simple_token(value: &str, field: &str) -> Result<(), CoreError> {
     if value.is_empty() || value.len() > 64 {
         return Err(CoreError::InvalidGeneratorInput {
             field: field.to_string(),
-            reason: format!("Wert fuer '{field}' ist leer oder zu lang."),
+            reason: format!("Wert für '{field}' ist leer oder zu lang."),
         });
     }
     if !value
@@ -103,7 +103,7 @@ fn validate_simple_token(value: &str, field: &str) -> Result<(), CoreError> {
     {
         return Err(CoreError::InvalidGeneratorInput {
             field: field.to_string(),
-            reason: format!("Wert '{value}' fuer '{field}' enthaelt unzulaessige Zeichen."),
+            reason: format!("Wert '{value}' für '{field}' enthält unzulässige Zeichen."),
         });
     }
     Ok(())
@@ -118,7 +118,7 @@ fn validate_mac(mac: &str) -> Result<(), CoreError> {
     {
         return Err(CoreError::InvalidGeneratorInput {
             field: "mac_address".to_string(),
-            reason: format!("Ungueltige MAC-Adresse '{mac}'."),
+            reason: format!("Ungültige MAC-Adresse '{mac}'."),
         });
     }
     Ok(())
@@ -173,11 +173,11 @@ pub fn generate_configs(
                     vm.stable_id.clone(),
                     "generator",
                     format!(
-                        "VM '{}' hat keine feste VMID; Vorschau verwendet vorlaeufig VMID {assigned}.",
+                        "VM '{}' hat keine feste VMID; Vorschau verwendet vorläufig VMID {assigned}.",
                         vm.name
                     ),
                     "target_config.vmid ist nicht gesetzt.",
-                    "Vor Ausfuehrung eine freie Ziel-VMID im Plan festlegen.",
+                    "Vor Ausführung eine freie Ziel-VMID im Plan festlegen.",
                 ));
                 assigned
             }
@@ -186,11 +186,11 @@ pub fn generate_configs(
         let cmds = build_vm_qm_commands(plan, vm, vmid, &mut warnings)?;
         let mut script_lines = vec![
             format!(
-                "# Vorschau fuer VM {} (stable_id: {}) - nur Vorschau, keine automatische Ausfuehrung",
+                "# Vorschau für VM {} (stable_id: {}) - nur Vorschau, keine automatische Ausführung",
                 vm.name, vm.stable_id
             ),
             format!(
-                "# Ziel-Node: {} | Quell-VM bleibt unveraendert | Ziel-NICs initial getrennt (link_down=1)",
+                "# Ziel-Node: {} | Quell-VM bleibt unverändert | Ziel-NICs initial getrennt (link_down=1)",
                 vm.target_config
                     .target_node
                     .as_deref()
@@ -296,7 +296,7 @@ fn build_vm_qm_commands(
         }
         FirmwareType::Unknown => {
             cmds.push(format!(
-                "# ACHTUNG: Firmware fuer VM '{}' ist unbekannt - '--bios' manuell festlegen (seabios oder ovmf)",
+                "# ACHTUNG: Firmware für VM '{}' ist unbekannt - '--bios' manuell festlegen (seabios oder ovmf)",
                 vm.name
             ));
         }
@@ -422,7 +422,7 @@ fn build_vm_qm_commands(
             if !(1..=4094).contains(&vlan) {
                 return Err(CoreError::InvalidGeneratorInput {
                     field: "target_vlan_id".to_string(),
-                    reason: format!("Ungueltige VLAN-ID {vlan} (erlaubt: 1..=4094)."),
+                    reason: format!("Ungültige VLAN-ID {vlan} (erlaubt: 1..=4094)."),
                 });
             }
         }
@@ -494,7 +494,7 @@ fn build_vm_qm_commands(
 
     if vm.has_iso_attached == Some(true) && vm.omit_iso_on_target {
         cmds.push(
-            "# HINWEIS: Quell-ISO wird auf dem Ziel bewusst nicht eingebunden (Quelle bleibt unveraendert)."
+            "# HINWEIS: Quell-ISO wird auf dem Ziel bewusst nicht eingebunden (Quelle bleibt unverändert)."
                 .to_string(),
         );
     }
@@ -520,7 +520,7 @@ fn virtio_activation_commands(
     let shutdown_timeout = settings.shutdown_timeout_seconds.max(1);
     let mut cmds = vec![
         "# --- Windows-VirtIO-Aktivierung Phase 1: Treiber per PnP binden lassen ---".to_string(),
-        "# Temporaere 1-GiB-Dummy-Disk an virtio-scsi-single (wird in Phase 2 wieder entfernt)"
+        "# Temporäre 1-GiB-Dummy-Disk an virtio-scsi-single (wird in Phase 2 wieder entfernt)"
             .to_string(),
         format!(
             "qm set {vmid} --scsi{dummy_slot} {}",
@@ -529,7 +529,7 @@ fn virtio_activation_commands(
     ];
     if settings.guest_agent {
         cmds.push(format!(
-            "qm set {vmid} --agent 1  # virtio-serial fuer qemu-ga, ohne Agent harmlos"
+            "qm set {vmid} --agent 1  # virtio-serial für qemu-ga, ohne Agent harmlos"
         ));
     }
     cmds.push(
@@ -537,7 +537,7 @@ fn virtio_activation_commands(
     );
     cmds.push(format!("qm start {vmid}"));
     cmds.push(format!(
-        "# Agent-Ping bis {} s; danach {} s fuer PnP. Ohne Agent zeitbasiert weitere {} s warten.",
+        "# Agent-Ping bis {} s; danach {} s für PnP. Ohne Agent zeitbasiert weitere {} s warten.",
         settings.activation_timeout_seconds,
         settings.activation_settle_seconds,
         settings.activation_fallback_seconds
@@ -547,7 +547,7 @@ fn virtio_activation_commands(
         settings.activation_settle_seconds, settings.activation_fallback_seconds
     ));
     cmds.push(
-        "# --- Phase 2: ACPI-Shutdown (kein Hard-Stop), Boot-Disk nach scsi umhaengen ---"
+        "# --- Phase 2: ACPI-Shutdown (kein Hard-Stop), Boot-Disk nach scsi umhängen ---"
             .to_string(),
     );
     cmds.push(format!(
@@ -559,7 +559,7 @@ fn virtio_activation_commands(
         posix_single_quote(vol_spec)
     ));
     cmds.push(format!(
-        "# Dummy-Disk abhaengen; das entstehende unusedN nur loeschen, wenn es das Dummy-Volume ist (qm config {vmid})"
+        "# Dummy-Disk abhängen; das entstehende unusedN nur löschen, wenn es das Dummy-Volume ist (qm config {vmid})"
     ));
     cmds.push(format!("qm set {vmid} --delete scsi{dummy_slot}"));
     cmds.push(format!(
@@ -602,11 +602,11 @@ fn build_network_interfaces_proposal(
                     mapping.target_bridge.clone(),
                     "generator",
                     format!(
-                        "Management-Bridge '{}' wird im /etc/network/interfaces-Vorschlag bewusst nicht veraendert.",
+                        "Management-Bridge '{}' wird im /etc/network/interfaces-Vorschlag bewusst nicht verändert.",
                         mapping.target_bridge
                     ),
-                    "Automatische Aenderungen an Management-Interfaces, IPs oder Bonds sind strikt gesperrt.",
-                    "Fuer produktiven VM-Traffic eine separate Nicht-Management-Bridge verwenden.",
+                    "Automatische Änderungen an Management-Interfaces, IPs oder Bonds sind strikt gesperrt.",
+                    "Für produktiven VM-Traffic eine separate Nicht-Management-Bridge verwenden.",
                 ));
                 continue;
             }
@@ -647,8 +647,8 @@ fn build_network_interfaces_proposal(
 
     let mut proposed_lines: Vec<String> = if current_text.is_empty() {
         vec![
-            "# ZeroLog Migrate Vorschlag fuer /etc/network/interfaces".to_string(),
-            "# Nur Nicht-Management-Bridges; bestehende Management-Interfaces bleiben unveraendert.".to_string(),
+            "# ZeroLog Migrate Vorschlag für /etc/network/interfaces".to_string(),
+            "# Nur Nicht-Management-Bridges; bestehende Management-Interfaces bleiben unverändert.".to_string(),
         ]
     } else {
         current_text.lines().map(String::from).collect()
@@ -663,7 +663,7 @@ fn build_network_interfaces_proposal(
         }
         let sources: Vec<&str> = req.source_names.iter().map(String::as_str).collect();
         proposed_lines.push(format!(
-            "# ZeroLog Migrate: Gemappte Nicht-Management-Bridge fuer {}",
+            "# ZeroLog Migrate: Gemappte Nicht-Management-Bridge für {}",
             sources.join(", ")
         ));
         proposed_lines.push(format!("auto {bridge}"));

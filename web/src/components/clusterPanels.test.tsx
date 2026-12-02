@@ -161,9 +161,9 @@ const VIOLATION: PlacementResult = {
       severity: 'warning',
       object_id: 'cluster',
       object_type: 'cluster',
-      message: 'N+1 nicht erfuellt',
+      message: 'N+1 nicht erfüllt',
       cause: 'RAM reicht nach Ausfall nicht',
-      remediation: 'Node ergaenzen',
+      remediation: 'Node ergänzen',
     },
   ],
 };
@@ -199,7 +199,7 @@ function currentConfig() {
 }
 
 describe('ClusterPanel: Node-Bearbeitung', () => {
-  it('bearbeitet, ergaenzt und entfernt Nodes ohne Berechnung auszuloesen', () => {
+  it('bearbeitet, ergänzt und entfernt Nodes ohne Berechnung auszulösen', () => {
     const onSolve = vi.fn();
     const onApply = vi.fn();
     render(<ClusterHarness initial={makePlan()} onSolve={onSolve} onApply={onApply} />);
@@ -256,11 +256,11 @@ describe('ClusterPanel: Node-Bearbeitung', () => {
     expect(JSON.parse(screen.getByTestId('rules-json').textContent ?? '[]')[0].nodes).toEqual(['pve-a']);
 
     fireEvent.change(screen.getByLabelText('Name von Node 2'), { target: { value: 'pve-a' } });
-    expect(screen.getByText(/Node-Namen muessen eindeutig sein/)).toBeInTheDocument();
+    expect(screen.getByText(/Node-Namen müssen eindeutig sein/)).toBeInTheDocument();
     expect(screen.getByTestId('apply-placement-btn')).toBeDisabled();
   });
 
-  it('startet die Berechnung nur ueber die Schaltflaechen', () => {
+  it('startet die Berechnung nur über die Schaltflächen', () => {
     const onSolve = vi.fn();
     const onApply = vi.fn();
     render(<ClusterHarness initial={makePlan()} onSolve={onSolve} onApply={onApply} />);
@@ -284,7 +284,7 @@ describe('ClusterPanel: Ergebnis und N+1', () => {
       '95',
     );
 
-    expect(screen.getByTestId('nplus-status')).toHaveTextContent('N+1 nicht erfuellt');
+    expect(screen.getByTestId('nplus-status')).toHaveTextContent('N+1 nicht erfüllt');
     const headroom = screen.getByTestId('nplus-headroom-table');
     expect(within(headroom).getByText('-90 %')).toBeInTheDocument();
     expect(within(headroom).getByText('Unterdeckung')).toBeInTheDocument();
@@ -302,13 +302,13 @@ describe('ClusterPanel: Ergebnis und N+1', () => {
     expect(screen.getByText('MIG-PLACE-N1-VIOLATED')).toBeInTheDocument();
   });
 
-  it('markiert ueberbuchte Nodes im Text', () => {
+  it('markiert überbuchte Nodes im Text', () => {
     const over: PlacementResult = {
       ...VIOLATION,
       nodes: [{ ...VIOLATION.nodes[0]!, ram_mb_used: 120000 }],
     };
     render(<ClusterHarness initial={makePlan()} result={over} />);
-    expect(screen.getByText(/120 %.*ueberbucht/)).toBeInTheDocument();
+    expect(screen.getByText(/120 %.*überbucht/)).toBeInTheDocument();
   });
 });
 
@@ -352,7 +352,7 @@ const HA_V8: HaTranslation = {
       severity: 'warning',
       object_id: 'rule-dc',
       object_type: 'rule',
-      message: 'Anti-Affinitaet unter PVE 8 nicht abbildbar',
+      message: 'Anti-Affinität unter PVE 8 nicht abbildbar',
       cause: 'Keine Ressourcen-Regeln',
       remediation: 'Manuell auf getrennte Nodes pinnen',
     },
@@ -441,7 +441,7 @@ describe('AffinityHaPanel', () => {
     expect(removed.placement_rules).toHaveLength(0);
   });
 
-  it('waehlt VMs per Namenssuche in der Regel', () => {
+  it('wählt VMs per Namenssuche in der Regel', () => {
     const onPlanChange = vi.fn();
     renderHa(null, 9, { onPlanChange });
     fireEvent.click(screen.getByLabelText('Regel Domain-Controller trennen bearbeiten'));
@@ -560,7 +560,7 @@ describe('CutoverPanel', () => {
     expect(within(row).getByText('3 h 2 min')).toBeInTheDocument(); // Cold
     expect(within(row).getByText('1 h 30 min')).toBeInTheDocument(); // Pre-Copy
     expect(within(row).getByText('25 min')).toBeInTheDocument(); // Warm-Downtime
-    expect(within(row).getByText('Cold: Fenster ueberschritten')).toBeInTheDocument();
+    expect(within(row).getByText('Cold: Fenster überschritten')).toBeInTheDocument();
     expect(within(row).getByText('Warm: im Fenster')).toBeInTheDocument();
     expect(within(row).getByText('Warm', { selector: '.badge' })).toBeInTheDocument();
     expect(within(screen.getByTestId('wave-row-group-apps')).getByText('Cold', { selector: '.badge' })).toBeInTheDocument();
@@ -569,7 +569,7 @@ describe('CutoverPanel', () => {
     expect(within(totals).getByText('55 min')).toBeInTheDocument(); // Gesamtdauer
     expect(within(totals).getByText('40 min')).toBeInTheDocument();
     expect(screen.getByTestId('cutover-timeline')).toHaveTextContent('1. Kerndienste');
-    expect(screen.getByTestId('cutover-timeline')).toHaveTextContent('Fenster ueberschritten');
+    expect(screen.getByTestId('cutover-timeline')).toHaveTextContent('Fenster überschritten');
   });
 
   it('klappt VM-Details je Welle auf', () => {
@@ -582,7 +582,7 @@ describe('CutoverPanel', () => {
     expect(within(vms).getByText('Nein')).toBeInTheDocument();
   });
 
-  it('aendert Annahmen ohne Berechnung', () => {
+  it('ändert Annahmen ohne Berechnung', () => {
     const onPlanChange = vi.fn();
     const onCalculate = vi.fn();
     renderCutover(null, { onPlanChange, onCalculate });
@@ -607,18 +607,18 @@ describe('Exporte', () => {
     expect(lines[1]).toBe(
       `1,group-core,Kerndienste,srv-1,vc:vm-1,${200 * 1024 ** 3},1,true,0,7200,3600,${5 * 1024 ** 3},1200,warm,true,false,0,1500`,
     );
-    // Name beginnt mit "=" und enthaelt Komma: Apostroph davor und in Anfuehrungszeichen.
+    // Name beginnt mit "=" und enthält Komma: Apostroph davor und in Anführungszeichen.
     expect(lines[2]).toContain(`"'=cmd|calc,evil"`);
   });
 
-  it('csvCell maskiert Anfuehrungszeichen und Zeilenumbrueche', () => {
+  it('csvCell maskiert Anführungszeichen und Zeilenumbrüche', () => {
     expect(csvCell('a"b')).toBe('"a""b"');
     expect(csvCell('x\ny')).toBe('"x\ny"');
     expect(csvCell(null)).toBe('');
     expect(csvCell(12)).toBe('12');
   });
 
-  it('Placement-Bericht enthaelt Konfiguration, Regeln und Ergebnis', () => {
+  it('Placement-Bericht enthält Konfiguration, Regeln und Ergebnis', () => {
     const report = JSON.parse(buildPlacementReportJson(makePlan(), VIOLATION));
     expect(report.plan_id).toBe('plan-cluster');
     expect(report.cluster_placement.nodes).toHaveLength(2);
@@ -656,7 +656,7 @@ describe('OfflinePlanner Cluster-Ablauf mit gemocktem Adapter', () => {
     return adapter;
   }
 
-  it('laedt den Beispiel-Cluster, platziert und rechnet bei 250 VMs nur auf Knopfdruck', async () => {
+  it('lädt den Beispiel-Cluster, platziert und rechnet bei 250 VMs nur auf Knopfdruck', async () => {
     const plan = makePlan(250);
     const adapter = makeAdapter(plan);
     render(
@@ -684,7 +684,7 @@ describe('OfflinePlanner Cluster-Ablauf mit gemocktem Adapter', () => {
     fireEvent.change(screen.getByLabelText('vCPU von pve-01'), { target: { value: '90' } });
     expect(screen.getByTestId('placement-stale')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: '7. Affinitaet & HA' }));
+    fireEvent.click(screen.getByRole('tab', { name: '7. Affinität & HA' }));
     fireEvent.click(screen.getByTestId('translate-ha-btn'));
     expect(await screen.findByTestId('ha-translation')).toBeInTheDocument();
     expect(adapter.translateHa).toHaveBeenCalledWith(expect.anything(), 9);

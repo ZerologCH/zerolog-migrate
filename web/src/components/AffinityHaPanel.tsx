@@ -156,7 +156,7 @@ const RuleEditor: React.FC<{
       ) : null}
 
       <div className="field" style={{ marginTop: 10 }}>
-        <label htmlFor={`${idPrefix}-filter`}>VMs suchen ({rule.vm_ids.length} ausgewaehlt)</label>
+        <label htmlFor={`${idPrefix}-filter`}>VMs suchen ({rule.vm_ids.length} ausgewählt)</label>
         <input
           id={`${idPrefix}-filter`}
           className="input"
@@ -185,7 +185,7 @@ const RuleEditor: React.FC<{
       </div>
       {rule.vm_ids.length > 0 ? (
         <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
-          Ausgewaehlt: {rule.vm_ids.map((id) => nameById.get(id) ?? id).join(', ')}
+          Ausgewählt: {rule.vm_ids.map((id) => nameById.get(id) ?? id).join(', ')}
         </div>
       ) : null}
     </div>
@@ -212,7 +212,7 @@ export const AffinityHaPanel: React.FC<AffinityHaPanelProps> = ({
   }, [plan]);
 
   if (!plan) {
-    return <div className="empty-state">Bitte laden Sie zuerst ein Inventar unter Schritt 1.</div>;
+    return <div className="empty-state">Noch kein Inventar geladen. Importieren Sie es in Schritt 1 (Dateiimport).</div>;
   }
 
   const rules = plan.placement_rules ?? [];
@@ -250,7 +250,7 @@ export const AffinityHaPanel: React.FC<AffinityHaPanelProps> = ({
       await navigator.clipboard.writeText(text);
       setCopyState('Befehle in die Zwischenablage kopiert.');
     } catch {
-      setCopyState('Kopieren nicht moeglich. Markieren Sie den Block und kopieren Sie ihn von Hand.');
+      setCopyState('Kopieren nicht möglich. Markieren Sie den Block und kopieren Sie ihn von Hand.');
     }
   };
 
@@ -260,21 +260,21 @@ export const AffinityHaPanel: React.FC<AffinityHaPanelProps> = ({
     <div className="stack-md" data-testid="affinity-ha-panel">
       <div className="panel">
         <div className="panel-header">
-          <h2 className="panel-title">Affinitaet &amp; HA</h2>
+          <h2 className="panel-title">Affinität &amp; HA</h2>
           <button type="button" className="btn btn-sm" onClick={addRule} data-testid="add-rule-btn">
-            Regel hinzufuegen
+            Regel hinzufügen
           </button>
         </div>
         <p className="muted" style={{ marginTop: 0 }}>
           Platzierungsregeln stammen aus der vSphere-DRS-Konfiguration, aus RVTools oder werden hier
-          von Hand angelegt. Sie wirken auf die automatische Platzierung und auf die HA-Uebersetzung.
+          von Hand angelegt. Sie wirken auf die automatische Platzierung und auf die HA-Übersetzung.
         </p>
         {rules.length === 0 ? (
           <div className="empty-state">Keine Platzierungsregeln im Plan.</div>
         ) : (
-          <div className="table-scroll">
+          <div className="table-scroll" tabIndex={0}>
             <table className="data-table" data-testid="rules-table">
-              <caption className="sr-only">Affinitaets- und Anti-Affinitaetsregeln</caption>
+              <caption className="sr-only">Affinitäts- und Anti-Affinitätsregeln</caption>
               <thead>
                 <tr>
                   <th scope="col">Name</th>
@@ -372,7 +372,7 @@ export const AffinityHaPanel: React.FC<AffinityHaPanelProps> = ({
             checked={policy?.translate_to_pve_ha ?? true}
             onChange={(e) => patchPolicy({ translate_to_pve_ha: e.target.checked })}
           />
-          <span>VM-HA nach Proxmox HA uebersetzen</span>
+          <span>VM-HA nach Proxmox HA übersetzen</span>
         </label>
         <div className="field-grid" style={{ marginTop: 10 }}>
           <div className="field">
@@ -417,7 +417,7 @@ export const AffinityHaPanel: React.FC<AffinityHaPanelProps> = ({
             <h4 className="section-heading" style={{ marginTop: 14 }}>
               Host-Zuordnung Quelle zu Ziel-Node
             </h4>
-            <div className="table-scroll">
+            <div className="table-scroll" tabIndex={0}>
               <table className="data-table" data-testid="host-mapping-table">
                 <caption className="sr-only">Zuordnung der ESXi-Hosts zu Proxmox-Nodes</caption>
                 <thead>
@@ -435,7 +435,7 @@ export const AffinityHaPanel: React.FC<AffinityHaPanelProps> = ({
                       <td>
                         <select
                           className="select mono"
-                          aria-label={`Ziel-Node fuer ${m.source_host}`}
+                          aria-label={`Ziel-Node für ${m.source_host}`}
                           value={m.target_node}
                           onChange={(e) =>
                             patchPolicy({
@@ -464,7 +464,7 @@ export const AffinityHaPanel: React.FC<AffinityHaPanelProps> = ({
       <div className="panel">
         <div className="panel-header">
           <h3 className="section-heading" style={{ margin: 0 }}>
-            Proxmox-HA-Uebersetzung
+            Proxmox-HA-Übersetzung
           </h3>
           <div className="row-wrap">
             <div className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -490,15 +490,15 @@ export const AffinityHaPanel: React.FC<AffinityHaPanelProps> = ({
               onClick={onTranslate}
               data-testid="translate-ha-btn"
             >
-              Uebersetzen
+              Übersetzen
             </button>
           </div>
         </div>
 
         {!translation ? (
           <div className="empty-state">
-            Noch keine Uebersetzung berechnet. Waehlen Sie die Ziel-Version und starten Sie die
-            Uebersetzung.
+            Noch keine Übersetzung berechnet. Wählen Sie die Ziel-Version und starten Sie die
+            Übersetzung.
           </div>
         ) : (
           <div className="stack-md" data-testid="ha-translation">
@@ -509,13 +509,13 @@ export const AffinityHaPanel: React.FC<AffinityHaPanelProps> = ({
                   : `HA-Gruppen (PVE ${translation.pve_major})`}
               </span>
               {translationStale ? (
-                <span className="badge badge-warn">Ergebnis veraltet: Eingaben wurden geaendert</span>
+                <span className="badge badge-warn">Ergebnis veraltet: Eingaben wurden geändert</span>
               ) : null}
             </div>
             {translation.mode === 'groups' ? (
               <div className="alert alert-warn" role="status" data-testid="ha-degraded-note">
-                Proxmox VE {translation.pve_major} kennt keine nativen HA-Regeln. Node-Praeferenzen
-                werden als HA-Gruppen abgebildet. VM-VM-Affinitaet und Anti-Affinitaet lassen sich
+                Proxmox VE {translation.pve_major} kennt keine nativen HA-Regeln. Node-Präferenzen
+                werden als HA-Gruppen abgebildet. VM-VM-Affinität und Anti-Affinität lassen sich
                 dort nicht erzwingen; betroffene Regeln stehen unten als Warnung.
               </div>
             ) : null}
@@ -524,7 +524,7 @@ export const AffinityHaPanel: React.FC<AffinityHaPanelProps> = ({
             {translation.resources.length === 0 ? (
               <div className="empty-state">Keine HA-Ressourcen erzeugt.</div>
             ) : (
-              <div className="table-scroll">
+              <div className="table-scroll" tabIndex={0}>
                 <table className="data-table" data-testid="ha-resources-table">
                   <caption className="sr-only">Erzeugte HA-Ressourcen</caption>
                   <thead>
@@ -561,7 +561,7 @@ export const AffinityHaPanel: React.FC<AffinityHaPanelProps> = ({
                 {translation.groups.length === 0 ? (
                   <div className="empty-state">Keine HA-Gruppen erzeugt.</div>
                 ) : (
-                  <div className="table-scroll">
+                  <div className="table-scroll" tabIndex={0}>
                     <table className="data-table" data-testid="ha-groups-table">
                       <caption className="sr-only">Erzeugte HA-Gruppen</caption>
                       <thead>
@@ -596,7 +596,7 @@ export const AffinityHaPanel: React.FC<AffinityHaPanelProps> = ({
                 {translation.rules.length === 0 ? (
                   <div className="empty-state">Keine HA-Regeln erzeugt.</div>
                 ) : (
-                  <div className="table-scroll">
+                  <div className="table-scroll" tabIndex={0}>
                     <table className="data-table" data-testid="ha-rules-table">
                       <caption className="sr-only">Erzeugte HA-Regeln</caption>
                       <thead>
@@ -604,7 +604,7 @@ export const AffinityHaPanel: React.FC<AffinityHaPanelProps> = ({
                           <th scope="col">Regel</th>
                           <th scope="col">Typ</th>
                           <th scope="col">Ressourcen</th>
-                          <th scope="col">Nodes / Affinitaet</th>
+                          <th scope="col">Nodes / Affinität</th>
                           <th scope="col">Strikt</th>
                           <th scope="col">Quellregel</th>
                         </tr>
@@ -664,7 +664,7 @@ export const AffinityHaPanel: React.FC<AffinityHaPanelProps> = ({
               </pre>
               <div className="muted" style={{ fontSize: 12, marginTop: 4 }} role="status">
                 {copyState ??
-                  'Die Befehle dienen der Dokumentation und Pruefung. Der Planer fuehrt sie nicht aus.'}
+                  'Die Befehle dienen der Dokumentation und Prüfung. Der Planer führt sie nicht aus.'}
               </div>
             </div>
           </div>

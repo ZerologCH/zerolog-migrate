@@ -1,4 +1,6 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Github, Menu, Moon, Sun, X } from 'lucide-react';
 
 export type AppMode = 'offline' | 'runner';
 export type ThemeMode = 'light' | 'dark';
@@ -15,9 +17,12 @@ interface AppHeaderProps {
   onSelectView: (viewId: string) => void;
   theme: ThemeMode;
   onToggleTheme: () => void;
-  coreVersion?: string | null;
 }
 
+const REPO_URL = 'https://github.com/ZerologCH/zerolog-migrate';
+
+// Kopfzeile im Aufbau des ZeroLog Network Converter: Marke links, Segment-Navigation
+// in der Mitte (ab 1024 px), rechts Quellcode, Thema und auf schmalen Bildschirmen das Menue.
 export const AppHeader: React.FC<AppHeaderProps> = ({
   mode,
   activeView,
@@ -25,78 +30,158 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   onSelectView,
   theme,
   onToggleTheme,
-  coreVersion,
 }) => {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    closeButtonRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      menuButtonRef.current?.focus();
+    };
+  }, [menuOpen]);
+
+  const select = (id: string) => {
+    onSelectView(id);
+    setMenuOpen(false);
+  };
+
+  const themeLabel = theme === 'dark' ? 'Helles Design' : 'Dunkles Design';
+  const homeId = navItems[0]?.id;
+
   return (
     <header className="app-header">
-      <div className="app-header-inner">
-        <div className="brand-group">
-          <svg
+      <div className="container app-header-inner">
+        <button
+          type="button"
+          className="brand"
+          onClick={() => (homeId ? select(homeId) : undefined)}
+        >
+          <img
             className="brand-mark"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.75"
-            aria-hidden="true"
-          >
-            <rect x="2.5" y="4" width="7.5" height="16" rx="1.5" />
-            <rect x="14" y="4" width="7.5" height="16" rx="1.5" />
-            <path d="M10 12h4" />
-            <path d="M12.5 9.5L15 12l-2.5 2.5" />
-          </svg>
-          <div>
-            <h1 className="brand-title">ZeroLog Migrate</h1>
-          </div>
-          <span
-            className={mode === 'offline' ? 'badge badge-ok' : 'badge badge-info'}
-            data-testid="app-mode-badge"
-          >
-            {mode === 'offline' ? 'Offline-Planer (0 Upload)' : 'Lokaler Runner'}
-          </span>
-          {coreVersion ? (
-            <span className="badge mono" data-testid="core-version-badge">
-              Core {coreVersion}
-            </span>
-          ) : null}
-        </div>
+            src={`${import.meta.env.BASE_URL}icon.svg`}
+            alt=""
+            width={34}
+            height={34}
+          />
+          <span className="brand-name">ZeroLog</span>{' '}
+          <span className="brand-sep" aria-hidden="true" />
+          <span className="brand-sub">{mode === 'offline' ? 'Migrate' : 'Migrate Runner'}</span>
+        </button>
 
-        <div className="header-controls">
-          <nav className="header-nav" aria-label="Hauptnavigation">
+        <nav className="header-nav" aria-label="Hauptnavigation">
+          <div className="segmented">
             {navItems.map((item) => (
               <button
                 key={item.id}
                 type="button"
-                className="btn btn-tab"
+                className="segmented-item"
                 aria-current={activeView === item.id ? 'page' : undefined}
-                onClick={() => onSelectView(item.id)}
+                onClick={() => select(item.id)}
               >
                 {item.label}
               </button>
             ))}
-          </nav>
+          </div>
+        </nav>
 
+        <div className="header-actions">
           <a
-            href="https://github.com/ZerologCH/zerolog-migrate"
+            href={REPO_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="btn btn-sm"
+            className="btn hide-xs"
             data-testid="header-github-link"
-            title="Quellcode auf GitHub (MIT-Lizenz)"
+            title="Quellcode auf GitHub, MIT-Lizenz"
           >
-            GitHub · MIT-Lizenz
+            <Github className="icon" aria-hidden="true" />
+            <span>GitHub</span>
+            <span className="sr-only">, Quellcode unter MIT-Lizenz</span>
           </a>
 
           <button
             type="button"
-            className="btn btn-sm"
+            className="icon-btn"
             onClick={onToggleTheme}
             aria-pressed={theme === 'dark'}
+            aria-label={themeLabel}
+            title={themeLabel}
             data-testid="theme-toggle"
           >
-            {theme === 'dark' ? 'Heller Modus' : 'Dunkler Modus'}
+            {theme === 'dark' ? (
+              <Moon className="icon" aria-hidden="true" />
+            ) : (
+              <Sun className="icon" aria-hidden="true" />
+            )}
+          </button>
+
+          <button
+            ref={menuButtonRef}
+            type="button"
+            className="icon-btn only-mobile"
+            onClick={() => setMenuOpen(true)}
+            aria-label="Menü öffnen"
+            aria-expanded={menuOpen}
+            aria-controls="mobile-menu"
+          >
+            <Menu className="icon-lg" aria-hidden="true" />
           </button>
         </div>
       </div>
+
+      {/* Portal: backdrop-filter der Kopfzeile wuerde sonst zum Bezugsrahmen von position:fixed. */}
+      {menuOpen ? createPortal(
+        <div className="drawer" role="dialog" aria-modal="true" aria-label="Menü" id="mobile-menu">
+          <button
+            type="button"
+            className="drawer-backdrop"
+            aria-label="Menü schliessen"
+            tabIndex={-1}
+            onClick={() => setMenuOpen(false)}
+          />
+          <div className="drawer-panel">
+            <div className="drawer-head">
+              <span>ZeroLog Migrate</span>
+              <button
+                ref={closeButtonRef}
+                type="button"
+                className="icon-btn"
+                onClick={() => setMenuOpen(false)}
+                aria-label="Menü schliessen"
+              >
+                <X className="icon" aria-hidden="true" />
+              </button>
+            </div>
+            <nav className="drawer-nav" aria-label="Hauptnavigation mobil">
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="drawer-link"
+                  aria-current={activeView === item.id ? 'page' : undefined}
+                  onClick={() => select(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </nav>
+            <div className="drawer-foot">
+              <a className="btn btn-block" href={REPO_URL} target="_blank" rel="noopener noreferrer">
+                <Github className="icon" aria-hidden="true" />
+                Quellcode auf GitHub (MIT)
+              </a>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      ) : null}
     </header>
   );
 };

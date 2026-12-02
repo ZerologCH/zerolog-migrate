@@ -46,7 +46,7 @@ fn assert_swiss_german_diagnostics(diags: &[Diagnostic]) {
     for d in diags {
         assert!(
             diagnostics::is_valid_code(&d.code),
-            "Ungueltiger Diagnosecode: {}",
+            "Ungültiger Diagnosecode: {}",
             d.code
         );
         for field in [&d.message, &d.cause, &d.remediation] {
@@ -673,7 +673,7 @@ fn validator_and_generator_windows_virtio_preinstalled_drivers() {
         .vms
         .iter()
         .position(|v| v.guest_os_family == GuestOsFamily::Windows)
-        .expect("Beispielplan enthaelt eine Windows-VM");
+        .expect("Beispielplan enthält eine Windows-VM");
     let win_id = plan.vms[idx].stable_id.clone();
     plan.vms[idx].target_config.guest_adaptation_policy =
         GuestAdaptationPolicy::VirtioPreinstalledDrivers;
@@ -693,7 +693,7 @@ fn validator_and_generator_windows_virtio_preinstalled_drivers() {
     let pre = win_diags
         .iter()
         .find(|d| d.code == MIG_VM_WINDOWS_VIRTIO_PREINSTALLED)
-        .expect("Warnung fuer vorinstallierte Treiber");
+        .expect("Warnung für vorinstallierte Treiber");
     assert_eq!(pre.severity, DiagnosticSeverity::Warning);
     assert!(pre.cause.contains("Zweiphasige Aktivierung"));
     assert!(pre.cause.contains("600 s"));

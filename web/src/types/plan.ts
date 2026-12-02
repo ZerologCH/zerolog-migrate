@@ -334,7 +334,7 @@ export interface VmTargetConfig {
   health_checks: string[];
   disk_overrides: DiskOverride[];
   nic_overrides: NicOverride[];
-  /** Nur fuer `virtio_preinstalled_drivers` (Windows); fehlt = Standardwerte, aktiv. */
+  /** Nur für `virtio_preinstalled_drivers` (Windows); fehlt = Standardwerte, aktiv. */
   virtio_activation?: VirtioActivationSettings | null;
 }
 
@@ -386,7 +386,7 @@ export interface VmPlan {
   ha_automation_active?: boolean | null;
   /** vSphere-HA-Einstellungen der VM (optional, Phase 3). */
   ha?: VmHaSettings | null;
-  /** Changed Block Tracking an der Quell-VM (Voraussetzung fuer Warm-Sync). */
+  /** Changed Block Tracking an der Quell-VM (Voraussetzung für Warm-Sync). */
   change_tracking_enabled?: boolean | null;
   special_workload: SpecialWorkload;
   disks: SourceDisk[];

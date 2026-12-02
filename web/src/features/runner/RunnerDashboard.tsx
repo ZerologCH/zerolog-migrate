@@ -89,7 +89,7 @@ export const RunnerDashboard: React.FC<RunnerDashboardProps> = ({
   if (!job) {
     return (
       <div className="empty-state">
-        Kein aktiver Migrationsjob ausgewaehlt. Starten Sie einen Lauf ueber den Runner-Wizard.
+        Kein aktiver Migrationsjob ausgewählt. Starten Sie einen Lauf über den Runner-Wizard.
       </div>
     );
   }
@@ -145,8 +145,8 @@ export const RunnerDashboard: React.FC<RunnerDashboardProps> = ({
         <div className="stack-sm">
           <span className="badge badge-error mono">MIG-ROLLBACK-PROD-BLOCKED</span>
           <span className="muted" style={{ fontSize: 12 }}>
-            Automatischer Rueckstart der Quelle ist ab produktivem Zielbetrieb gesperrt, da neue
-            Schreibvorgaenge auf dem Ziel vorliegen koennen.
+            Automatischer Rückstart der Quelle ist ab produktivem Zielbetrieb gesperrt, da neue
+            Schreibvorgänge auf dem Ziel vorliegen können.
           </span>
         </div>
       );
@@ -186,7 +186,7 @@ export const RunnerDashboard: React.FC<RunnerDashboardProps> = ({
             )
           }
         >
-          Phasen-Rollback ausfuehren
+          Phasen-Rollback ausführen
         </button>
       </div>
     );
@@ -283,7 +283,7 @@ export const RunnerDashboard: React.FC<RunnerDashboardProps> = ({
           </div>
         </div>
 
-        <div className="table-scroll">
+        <div className="table-scroll" tabIndex={0}>
           <table className="data-table">
             <thead>
               <tr>
@@ -385,7 +385,7 @@ export const RunnerDashboard: React.FC<RunnerDashboardProps> = ({
                               )
                             }
                           >
-                            Endabnahme bestaetigen
+                            Endabnahme bestätigen
                           </button>
                         </div>
                         {renderRollbackControls(vm)}
@@ -431,7 +431,7 @@ export const RunnerDashboard: React.FC<RunnerDashboardProps> = ({
 
         <div className="log-stream" role="log" aria-live="polite">
           {filteredEvents.length === 0 ? (
-            <div className="muted">Noch keine Protokolleintraege fuer den aktuellen Filter.</div>
+            <div className="muted">Noch keine Protokolleinträge für den aktuellen Filter.</div>
           ) : (
             filteredEvents.map((ev) => (
               <div key={ev.seq} className="log-line">
@@ -486,13 +486,13 @@ export const RunnerDashboard: React.FC<RunnerDashboardProps> = ({
               </span>
               <span className="muted">Dateien: {supportPreview.files.join(', ')}</span>
             </div>
-            <pre className="code-block">
+            <pre className="code-block" tabIndex={0}>
               <code>{supportPreview.summary_text}</code>
             </pre>
           </div>
         ) : (
           <p className="muted" style={{ margin: 0 }}>
-            Alle Zugangsdaten, Cookies, Tokens und Schluessel werden vor dem Export serverseitig
+            Alle Zugangsdaten, Cookies, Tokens und Schlüssel werden vor dem Export serverseitig
             redigiert.
           </p>
         )}

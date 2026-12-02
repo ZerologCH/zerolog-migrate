@@ -10,7 +10,7 @@ export const CapacitySummary: React.FC<CapacitySummaryProps> = ({ capacity }) =>
   if (!capacity) {
     return (
       <div className="empty-state">
-        Noch keine Kapazitaetsberechnung verfuegbar. Importieren Sie zuerst ein Inventar.
+        Noch keine Kapazitätsberechnung verfügbar. Importieren Sie zuerst ein Inventar.
       </div>
     );
   }
@@ -22,7 +22,7 @@ export const CapacitySummary: React.FC<CapacitySummaryProps> = ({ capacity }) =>
     <div className="stack-md" data-testid="capacity-summary">
       <div className="summary-strip">
         <div className="summary-cell">
-          <span className="summary-label">Ausgewaehlte VMs</span>
+          <span className="summary-label">Ausgewählte VMs</span>
           <span className="summary-value">{capacity.total_selected_vms}</span>
         </div>
         <div className="summary-cell">
@@ -49,8 +49,8 @@ export const CapacitySummary: React.FC<CapacitySummaryProps> = ({ capacity }) =>
 
       {exceededStorages.length > 0 ? (
         <div className="alert alert-error" role="alert">
-          <strong>Kapazitaet ueberschritten:</strong>{' '}
-          {exceededStorages.map((s) => s.storage_id).join(', ')} reichen fuer den berechneten
+          <strong>Kapazität überschritten:</strong>{' '}
+          {exceededStorages.map((s) => s.storage_id).join(', ')} reichen für den berechneten
           Gesamtbedarf inklusive Sicherheitsreserve ({capacity.storage_reserve_percent} %) nicht aus.
         </div>
       ) : null}
@@ -59,37 +59,48 @@ export const CapacitySummary: React.FC<CapacitySummaryProps> = ({ capacity }) =>
         <div className="alert alert-warn" role="status">
           <strong>Hinweis zu Thin-Provisioning:</strong>{' '}
           Bei {thinStorages.map((s) => s.storage_id).join(', ')} liegt der virtuelle
-          Zuweisungswert ueber der real belegten Groesse. Fuer die Kapazitaetspruefung zaehlt der
-          Garantie-/Worst-Case-Bedarf gegen den real verfuegbaren Speicher.
+          Zuweisungswert über der real belegten Grösse. Für die Kapazitätsprüfung zählt der
+          Garantie-/Worst-Case-Bedarf gegen den real verfügbaren Speicher.
         </div>
       ) : null}
 
       <div>
-        <h3 className="section-heading">Storage-Kapazitaet (Reserve: {capacity.storage_reserve_percent} %)</h3>
+        <h3 className="section-heading">Storage-Kapazität (Reserve: {capacity.storage_reserve_percent} %)</h3>
         {capacity.storages.length === 0 ? (
           <div className="empty-state">Keine Ziel-Storages im Plan definiert.</div>
         ) : (
-          <div className="table-scroll">
-            <table className="data-table">
+          <div className="table-scroll" tabIndex={0}>
+            <table className="data-table data-table-dense">
               <thead>
                 <tr>
                   <th>Storage</th>
+                  <th>Status</th>
                   <th>Typ / Thin</th>
                   <th>Virtuell</th>
                   <th>Belegt</th>
                   <th>Worst-Case</th>
                   <th>Staging</th>
                   <th>Backup</th>
-                  <th>Konvertierung</th>
-                  <th>Sicherheitsreserve</th>
-                  <th>Gesamt / Verfuegbar</th>
-                  <th>Status</th>
+                  <th><abbr title="Konvertierung">Konvert.</abbr></th>
+                  <th>Reserve</th>
+                  <th>Gesamt / Verfügbar</th>
                 </tr>
               </thead>
               <tbody>
                 {capacity.storages.map((s) => (
                   <tr key={s.storage_id}>
                     <td className="mono">{s.storage_id}</td>
+                    <td>
+                      {s.exceeds_available ? (
+                        <span className="badge badge-error">Überschritten</span>
+                      ) : s.unknown_disk_size_count > 0 ? (
+                        <span className="badge badge-warn">
+                          {s.unknown_disk_size_count} unbekannt
+                        </span>
+                      ) : (
+                        <span className="badge badge-ok">Ausreichend</span>
+                      )}
+                    </td>
                     <td>
                       {s.storage_type}
                       {s.thin_provisioned ? ' (Thin)' : s.thin_provisioned === false ? ' (Thick)' : ''}
@@ -104,17 +115,6 @@ export const CapacitySummary: React.FC<CapacitySummaryProps> = ({ capacity }) =>
                     <td className="num">
                       {formatBytes(s.total_required_bytes)} / {formatBytes(s.available_bytes)}
                     </td>
-                    <td>
-                      {s.exceeds_available ? (
-                        <span className="badge badge-error">Ueberschritten</span>
-                      ) : s.unknown_disk_size_count > 0 ? (
-                        <span className="badge badge-warn">
-                          {s.unknown_disk_size_count} unbekannt
-                        </span>
-                      ) : (
-                        <span className="badge badge-ok">Ausreichend</span>
-                      )}
-                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -124,11 +124,11 @@ export const CapacitySummary: React.FC<CapacitySummaryProps> = ({ capacity }) =>
       </div>
 
       <div>
-        <h3 className="section-heading">Node-Kapazitaet</h3>
+        <h3 className="section-heading">Node-Kapazität</h3>
         {capacity.nodes.length === 0 ? (
           <div className="empty-state">Keine Ziel-Nodes im Plan definiert.</div>
         ) : (
-          <div className="table-scroll">
+          <div className="table-scroll" tabIndex={0}>
             <table className="data-table">
               <thead>
                 <tr>
@@ -137,7 +137,7 @@ export const CapacitySummary: React.FC<CapacitySummaryProps> = ({ capacity }) =>
                   <th>Zugewiesene VMs</th>
                   <th>vCPUs / Kerne</th>
                   <th>CPU-Ratio</th>
-                  <th>RAM benoetigt / frei</th>
+                  <th>RAM benötigt / frei</th>
                   <th>Bewertung</th>
                 </tr>
               </thead>
@@ -166,7 +166,7 @@ export const CapacitySummary: React.FC<CapacitySummaryProps> = ({ capacity }) =>
                       {!n.online ? (
                         <span className="badge badge-error">Node offline</span>
                       ) : n.memory_overcommitted ? (
-                        <span className="badge badge-error">RAM ueberbucht</span>
+                        <span className="badge badge-error">RAM überbucht</span>
                       ) : (
                         <span className="badge badge-ok">Passend</span>
                       )}

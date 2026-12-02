@@ -64,12 +64,12 @@ export const ConfigDiffViewer: React.FC<ConfigDiffViewerProps> = ({ configs }) =
         </div>
 
         {configs.vm_commands.length === 0 ? (
-          <div className="empty-state">Keine ausgewaehlten VMs fuer qm-Vorschau vorhanden.</div>
+          <div className="empty-state">Keine ausgewählten VMs für qm-Vorschau vorhanden.</div>
         ) : (
           <div className="stack-sm">
             <div className="row-wrap">
               <label htmlFor="qm-vm-select" className="muted">
-                VM auswaehlen:
+                VM auswählen:
               </label>
               <select
                 id="qm-vm-select"
@@ -96,7 +96,7 @@ export const ConfigDiffViewer: React.FC<ConfigDiffViewerProps> = ({ configs }) =
             </div>
 
             {activeVm ? (
-              <pre className="code-block">
+              <pre className="code-block" tabIndex={0}>
                 <code>{activeVm.script}</code>
               </pre>
             ) : null}
@@ -144,8 +144,8 @@ export const ConfigDiffViewer: React.FC<ConfigDiffViewerProps> = ({ configs }) =
           </div>
         </div>
 
-        <pre className="code-block">
-          <code>{configs.network_interfaces_diff || 'Keine Aenderungen gegenueber dem Ist-Stand.'}</code>
+        <pre className="code-block" tabIndex={0}>
+          <code>{configs.network_interfaces_diff || 'Keine Änderungen gegenüber dem Ist-Stand.'}</code>
         </pre>
       </div>
     </div>

@@ -35,7 +35,7 @@ pub fn check_input_size(bytes: &[u8], limits: &ParserLimits) -> Result<(), CoreE
         return Err(CoreError::ParserLimitExceeded {
             code: MIG_PARSE_LIMIT_EXCEEDED.to_string(),
             message: format!(
-                "Eingabedatei ist {} Bytes gross und ueberschreitet das Limit von {} Bytes.",
+                "Eingabedatei ist {} Bytes gross und überschreitet das Limit von {} Bytes.",
                 bytes.len(),
                 limits.max_input_bytes
             ),
@@ -52,14 +52,14 @@ pub fn inspect_zip_limits(bytes: &[u8], limits: &ParserLimits) -> Result<(), Cor
     let cursor = Cursor::new(bytes);
     let mut archive = ZipArchive::new(cursor).map_err(|e| CoreError::ParseError {
         format: "rvtools_xlsx".to_string(),
-        message: format!("Ungueltiges ZIP/XLSX-Archiv: {e}"),
+        message: format!("Ungültiges ZIP/XLSX-Archiv: {e}"),
     })?;
 
     if archive.len() > limits.max_zip_entries {
         return Err(CoreError::ParserLimitExceeded {
             code: MIG_PARSE_ZIP_BOMB.to_string(),
             message: format!(
-                "ZIP-Archiv enthaelt {} Eintraege (Limit: {}).",
+                "ZIP-Archiv enthält {} Einträge (Limit: {}).",
                 archive.len(),
                 limits.max_zip_entries
             ),
@@ -91,7 +91,7 @@ pub fn inspect_zip_limits(bytes: &[u8], limits: &ParserLimits) -> Result<(), Cor
             return Err(CoreError::ParserLimitExceeded {
                 code: MIG_PARSE_ZIP_BOMB.to_string(),
                 message: format!(
-                    "Verdaechtiger ZIP-Eintrag '{name}' mit komprimierter Groesse 0 bei {uncompressed} Bytes unkomprimiert."
+                    "Verdächtiger ZIP-Eintrag '{name}' mit komprimierter Grösse 0 bei {uncompressed} Bytes unkomprimiert."
                 ),
             });
         }
@@ -101,7 +101,7 @@ pub fn inspect_zip_limits(bytes: &[u8], limits: &ParserLimits) -> Result<(), Cor
             return Err(CoreError::ParserLimitExceeded {
                 code: MIG_PARSE_ZIP_BOMB.to_string(),
                 message: format!(
-                    "Unkomprimierte Gesamtgroesse ({total_uncompressed} Bytes) ueberschreitet das Limit von {} Bytes.",
+                    "Unkomprimierte Gesamtgrösse ({total_uncompressed} Bytes) überschreitet das Limit von {} Bytes.",
                     limits.max_uncompressed_bytes
                 ),
             });
@@ -113,7 +113,7 @@ pub fn inspect_zip_limits(bytes: &[u8], limits: &ParserLimits) -> Result<(), Cor
                 return Err(CoreError::ParserLimitExceeded {
                     code: MIG_PARSE_ZIP_BOMB.to_string(),
                     message: format!(
-                        "ZIP-Eintrag '{name}' ueberschreitet die maximale Kompressionsrate ({ratio:.1}x > {:.1}x).",
+                        "ZIP-Eintrag '{name}' überschreitet die maximale Kompressionsrate ({ratio:.1}x > {:.1}x).",
                         limits.max_compression_ratio
                     ),
                 });
@@ -127,7 +127,7 @@ pub fn inspect_zip_limits(bytes: &[u8], limits: &ParserLimits) -> Result<(), Cor
             return Err(CoreError::ParserLimitExceeded {
                 code: MIG_PARSE_ZIP_BOMB.to_string(),
                 message: format!(
-                    "Gesamt-Kompressionsrate des Archivs ({overall_ratio:.1}x) ueberschreitet das Limit ({:.1}x).",
+                    "Gesamt-Kompressionsrate des Archivs ({overall_ratio:.1}x) überschreitet das Limit ({:.1}x).",
                     limits.max_compression_ratio
                 ),
             });

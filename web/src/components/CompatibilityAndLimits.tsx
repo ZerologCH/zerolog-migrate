@@ -7,20 +7,20 @@ export const CompatibilityAndLimits: React.FC = () => {
     <div className="stack-md" data-testid="compatibility-and-limits">
       <section className="panel">
         <div className="panel-header">
-          <h2 className="panel-title">Ablauf und Voraussetzungen (kein blindes One-Click)</h2>
+          <h2 className="panel-title">Ablauf und Voraussetzungen</h2>
           <span className="badge badge-info">Zweistufiger Ablauf</span>
         </div>
         <p style={{ marginTop: 0 }}>
-          Eine produktive VM-Migration ist kein blindes Ein-Klick-Verfahren. ZeroLog Migrate trennt
-          bewusst zwischen lokaler Planung im Browser (0 Hypervisor-Zugriff, 0 Upload) und
-          kontrollierter Kalt-Migration ueber den lokalen Runner auf Ihrer eigenen Infrastruktur.
+          ZeroLog Migrate arbeitet in zwei Stufen. Geplant wird lokal im Browser, ohne Zugriff auf
+          Hypervisoren und ohne Upload. Die Kalt-Migration selbst führt der lokale Runner auf Ihrer
+          eigenen Infrastruktur aus.
         </p>
         <p className="muted" style={{ marginBottom: 0 }}>
-          Ohne manuelle Zwischenschritte laeuft ein Runner-Job nur durch, wenn alle Voraussetzungen
-          erfuellt sind: gepruefter Plan ohne Blocker (keine aktiven Snapshots, keine
-          VMware-Verschluesselung), lizenzierter ESXi-Export, passendes Netzwerk- und
-          Storage-Mapping, genuegend Staging- und Backup-Kapazitaet sowie im Gast vorbereitete
-          VirtIO-Treiber (oder explizit gewaehlter <code>emulated_fallback</code>).
+          Ohne manuelle Zwischenschritte läuft ein Runner-Job nur durch, wenn alle Voraussetzungen
+          erfüllt sind: geprüfter Plan ohne Blocker (keine aktiven Snapshots, keine
+          VMware-Verschlüsselung), lizenzierter ESXi-Export, passendes Netzwerk- und
+          Storage-Mapping, genügend Staging- und Backup-Kapazität sowie im Gast vorbereitete
+          VirtIO-Treiber (oder explizit gewählter <code>emulated_fallback</code>).
         </p>
       </section>
 
@@ -37,7 +37,7 @@ export const CompatibilityAndLimits: React.FC = () => {
             SUPPORT-MATRIX.md auf GitHub
           </a>
         </div>
-        <div className="table-scroll">
+        <div className="table-scroll" tabIndex={0}>
           <table className="data-table">
             <thead>
               <tr>
@@ -53,7 +53,7 @@ export const CompatibilityAndLimits: React.FC = () => {
                   <span className="badge badge-ok">Verifiziert (Lab)</span>
                 </td>
                 <td>
-                  Direct SOAP und <code>HttpNfcLease</code> mit gueltiger Export-Lizenz (Cold-MVP,
+                  Direct SOAP und <code>HttpNfcLease</code> mit gültiger Export-Lizenz (Cold-MVP,
                   BIOS und UEFI, 1- und 2-Disk-VMs).
                 </td>
               </tr>
@@ -73,7 +73,7 @@ export const CompatibilityAndLimits: React.FC = () => {
                   <span className="badge badge-warn">Unverified</span>
                 </td>
                 <td>
-                  Inventar-Import (RVTools) funktioniert im Planer; Live-Export ueber vCenter noch
+                  Inventar-Import (RVTools) funktioniert im Planer; Live-Export über vCenter noch
                   nicht im Lab abgenommen.
                 </td>
               </tr>
@@ -85,9 +85,9 @@ export const CompatibilityAndLimits: React.FC = () => {
                 <td>Bisher nicht gegen echte Lab-Instanzen verifiziert.</td>
               </tr>
               <tr>
-                <td>ESXi Free / eingeschraenkte Lizenz</td>
+                <td>ESXi Free / eingeschränkte Lizenz</td>
                 <td>
-                  <span className="badge badge-danger">Nicht unterstuetzt</span>
+                  <span className="badge badge-danger">Nicht unterstützt</span>
                 </td>
                 <td>
                   ESXi blockiert <code>ExportVm</code> (Diagnosecode{' '}
@@ -97,9 +97,9 @@ export const CompatibilityAndLimits: React.FC = () => {
               <tr>
                 <td>Warm-Migration (VMware VDDK / CBT)</td>
                 <td>
-                  <span className="badge badge-danger">Nicht unterstuetzt</span>
+                  <span className="badge badge-danger">Nicht unterstützt</span>
                 </td>
-                <td>Im Cold-MVP deaktiviert; proprietaeres VDDK wird nicht gebuendelt.</td>
+                <td>Im Cold-MVP deaktiviert; proprietäres VDDK wird nicht gebündelt.</td>
               </tr>
             </tbody>
           </table>
@@ -108,9 +108,9 @@ export const CompatibilityAndLimits: React.FC = () => {
 
       <section className="panel">
         <h2 className="panel-title" style={{ marginBottom: 10 }}>
-          Unterstuetzte Gast-Betriebssysteme, Disk-Formate und Ziel-Storage
+          Unterstützte Gast-Betriebssysteme, Disk-Formate und Ziel-Storage
         </h2>
-        <div className="table-scroll">
+        <div className="table-scroll" tabIndex={0}>
           <table className="data-table">
             <thead>
               <tr>
@@ -126,7 +126,7 @@ export const CompatibilityAndLimits: React.FC = () => {
                   <span className="badge badge-ok">Verifiziert (Lab)</span>
                 </td>
                 <td>
-                  Untrusted-VMDK-Pruefung, SHA-256-Verifikation und Konvertierung per{' '}
+                  Untrusted-VMDK-Prüfung, SHA-256-Verifikation und Konvertierung per{' '}
                   <code>qemu-img</code> nach <code>qcow2</code> oder <code>raw</code>.
                 </td>
               </tr>
@@ -136,7 +136,7 @@ export const CompatibilityAndLimits: React.FC = () => {
                   <span className="badge badge-ok">Verifiziert (Lab)</span>
                 </td>
                 <td>
-                  Thin- und Thick-Disks werden erkannt; bei Ueberbuchung warnt der Planer mit{' '}
+                  Thin- und Thick-Disks werden erkannt; bei Überbuchung warnt der Planer mit{' '}
                   <code>MIG-CAP-THIN-OVERCOMMIT</code> inklusive Staging-, Backup- und
                   Sicherheitsreserve.
                 </td>
@@ -148,7 +148,7 @@ export const CompatibilityAndLimits: React.FC = () => {
                 </td>
                 <td>
                   <code>dir</code> mit <code>qcow2</code> und <code>lvmthin</code> mit{' '}
-                  <code>raw</code> im Lab durchgaengig getestet.
+                  <code>raw</code> im Lab durchgängig getestet.
                 </td>
               </tr>
               <tr>
@@ -174,7 +174,7 @@ export const CompatibilityAndLimits: React.FC = () => {
                   <span className="badge badge-warn">Unverified</span>
                 </td>
                 <td>
-                  Im Planer und Validator beruecksichtigt; Ende-zu-Ende-Lab-Nachweis steht noch aus.
+                  Im Planer und Validator berücksichtigt; Ende-zu-Ende-Lab-Nachweis steht noch aus.
                 </td>
               </tr>
               <tr>
@@ -196,7 +196,7 @@ export const CompatibilityAndLimits: React.FC = () => {
         <h2 className="panel-title" style={{ marginBottom: 10 }}>
           Bekannte Grenzen und Blocker
         </h2>
-        <div className="table-scroll">
+        <div className="table-scroll" tabIndex={0}>
           <table className="data-table">
             <thead>
               <tr>
@@ -211,22 +211,22 @@ export const CompatibilityAndLimits: React.FC = () => {
                 <td className="mono">MIG-VM-SNAPSHOTS-PRESENT</td>
                 <td>
                   Blocker im Cold-MVP. Vor der Migration alle VMware-Snapshots konsolidieren oder
-                  loeschen.
+                  löschen.
                 </td>
               </tr>
               <tr>
-                <td>VMware-VM-Verschluesselung und BitLocker</td>
+                <td>VMware-VM-Verschlüsselung und BitLocker</td>
                 <td className="mono">MIG-VM-ENCRYPTED / MIG-VM-BITLOCKER</td>
                 <td>
-                  VMware-Verschluesselung blockiert den Export (vorab entschluesseln oder manuellen
-                  Weg waehlen). BitLocker-Recovery-Schluessel vor der Migration sichern.
+                  VMware-Verschlüsselung blockiert den Export (vorab entschlüsseln oder manuellen
+                  Weg wählen). BitLocker-Recovery-Schlüssel vor der Migration sichern.
                 </td>
               </tr>
               <tr>
                 <td>vTPM</td>
                 <td className="mono">MIG-VM-TPM-PRESENT</td>
                 <td>
-                  vTPM-Zustaende werden nicht schluesselidentisch uebertragen. Erfordert{' '}
+                  vTPM-Zustände werden nicht schlüsselidentisch übertragen. Erfordert{' '}
                   <code>tpm_policy: manual_review</code> und gesicherte Recovery-Keys.
                 </td>
               </tr>
@@ -234,15 +234,15 @@ export const CompatibilityAndLimits: React.FC = () => {
                 <td>Secure Boot</td>
                 <td className="mono">MIG-VM-SECURE-BOOT</td>
                 <td>
-                  Erfordert explizite <code>efi_policy</code>; auf Proxmox VE muessen
-                  Secure-Boot-Schluessel bei Bedarf neu initialisiert werden.
+                  Erfordert explizite <code>efi_policy</code>; auf Proxmox VE müssen
+                  Secure-Boot-Schlüssel bei Bedarf neu initialisiert werden.
                 </td>
               </tr>
               <tr>
                 <td>Umstellung auf VirtIO-Treiber (Windows)</td>
                 <td className="mono">MIG-VM-WINDOWS-VIRTIO-UNVERIFIED (B-004)</td>
                 <td>
-                  Keine gebuendelte VirtIO-ISO und kein gebuendeltes <code>virt-v2v</code>.
+                  Keine gebündelte VirtIO-ISO und kein gebündeltes <code>virt-v2v</code>.
                   VirtIO-Treiber vorab im Gast installieren oder <code>emulated_fallback</code>{' '}
                   (SATA/e1000e) nutzen, um <code>INACCESSIBLE_BOOT_DEVICE</code> zu vermeiden.
                 </td>
@@ -252,7 +252,7 @@ export const CompatibilityAndLimits: React.FC = () => {
                 <td className="mono">Cold-MVP-Grenze</td>
                 <td>
                   Suspendierte VMs, RDM- und Shared-Disks, PCI-/USB-Passthrough sowie vGPU werden
-                  nicht automatisch uebertragen.
+                  nicht automatisch übertragen.
                 </td>
               </tr>
             </tbody>
@@ -285,20 +285,20 @@ export const CompatibilityAndLimits: React.FC = () => {
 
         <div className="alert alert-warn" role="note" style={{ marginBottom: 14 }}>
           <strong>Vor jeder realen Migration Backup erstellen:</strong> Legen Sie vor dem Start
-          immer ein unabhaengiges Backup Ihrer Quell-VM an (z. B. Proxmox Backup Server, Veeam oder
-          gepruefter Export). Zusaetzlich erzwingt der Runner standardmaessig ein
+          immer ein unabhängiges Backup Ihrer Quell-VM an (z. B. Proxmox Backup Server, Veeam oder
+          geprüfter Export). Zusätzlich erzwingt der Runner standardmässig ein
           SHA-256-verifiziertes Original-VMDK-Backup samt <code>manifest.json</code> (
           <code>backup_policy.enabled: true</code>, <code>verify_after_write: true</code>) und
-          loescht weder Quell-VMs noch Backups automatisch.
+          löscht weder Quell-VMs noch Backups automatisch.
         </div>
 
-        <div className="table-scroll">
+        <div className="table-scroll" tabIndex={0}>
           <table className="data-table">
             <thead>
               <tr>
                 <th>Rollback-Phase</th>
                 <th>Ausgangslage</th>
-                <th>Dokumentierter Rueckweg</th>
+                <th>Dokumentierter Rückweg</th>
               </tr>
             </thead>
             <tbody>
@@ -307,14 +307,14 @@ export const CompatibilityAndLimits: React.FC = () => {
                 <td>Export / Konvertierung / Import aktiv oder abgebrochen</td>
                 <td>
                   Ziel-VM stoppen und Netzwerk isolieren (<code>link_down=1</code>). Quell-VM nur
-                  wieder starten, wenn sie urspruenglich lief (<code>originally_powered_on</code>).
+                  wieder starten, wenn sie ursprünglich lief (<code>originally_powered_on</code>).
                 </td>
               </tr>
               <tr>
                 <td>Phase 2: Nach isoliertem Test, vor Cutover</td>
                 <td>Ziel-VM lief isoliert zum Funktionstest</td>
                 <td>
-                  Explizite Bestaetigung zum Verwerfen der Test-Aenderungen, Ziel-VM stoppen und
+                  Explizite Bestätigung zum Verwerfen der Test-Änderungen, Ziel-VM stoppen und
                   isolieren, anschliessend bedingter Neustart der Quell-VM.
                 </td>
               </tr>
@@ -323,8 +323,8 @@ export const CompatibilityAndLimits: React.FC = () => {
                 <td>Ziel-VM verarbeitet produktive Daten</td>
                 <td>
                   Automatischer Rollback ist zum Schutz vor Split-Brain hart blockiert (
-                  <code>MIG-ROLLBACK-PROD-BLOCKED</code>). Rueckweg erfolgt kontrolliert als
-                  manueller Failback gemaess Rollback-Runbook.
+                  <code>MIG-ROLLBACK-PROD-BLOCKED</code>). Rückweg erfolgt kontrolliert als
+                  manueller Failback gemäss Rollback-Runbook.
                 </td>
               </tr>
             </tbody>
@@ -336,7 +336,7 @@ export const CompatibilityAndLimits: React.FC = () => {
         <h2 className="panel-title" style={{ marginBottom: 10 }}>
           Lizenz, Changelog und Issue-Kanal
         </h2>
-        <div className="table-scroll">
+        <div className="table-scroll" tabIndex={0}>
           <table className="data-table">
             <tbody>
               <tr>
@@ -351,13 +351,13 @@ export const CompatibilityAndLimits: React.FC = () => {
                   >
                     LICENSE auf GitHub
                   </a>
-                  ). Frei nutzbar ohne Konto, ohne Telemetrie und ohne Cloud-Abhaengigkeit.
+                  ). Frei nutzbar, ein Konto braucht es nicht.
                 </td>
               </tr>
               <tr>
-                <th>Changelog / Aenderungsverlauf</th>
+                <th>Changelog / Änderungsverlauf</th>
                 <td>
-                  Oeffentlicher Commit- und Aenderungsverlauf:{' '}
+                  Öffentlicher Commit- und Änderungsverlauf:{' '}
                   <a
                     href={`${REPO}/commits/main`}
                     target="_blank"
@@ -371,7 +371,7 @@ export const CompatibilityAndLimits: React.FC = () => {
               <tr>
                 <th>Issue-Kanal und Fehlerberichte</th>
                 <td>
-                  Fehler, Kompatibilitaetsmeldungen und Verbesserungsvorschlaege:{' '}
+                  Fehler, Kompatibilitätsmeldungen und Verbesserungsvorschläge:{' '}
                   <a
                     href={`${REPO}/issues`}
                     target="_blank"
