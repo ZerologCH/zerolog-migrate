@@ -1,82 +1,90 @@
 # ZeroLog Migrate
 
-ZeroLog Migrate ist ein eigenstaendiges Werkzeug fuer die Planung und Durchfuehrung von VMware-zu-Proxmox-VE-Migrationen. Das Projekt besteht aus zwei strikt getrennten Laufzeitkontexten, die denselben deterministischen Kern (`migrate-core`) und dasselbe kanonische Plan-Schema (`schemas/migration-plan.v1.schema.json`) verwenden:
+ZeroLog Migrate plans and executes VMware ESXi-to-Proxmox VE migrations through two strictly separated runtimes that share the same deterministic Rust core (`migrate-core`) and canonical plan schema (`schemas/migration-plan.v1.schema.json`):
 
-1. **Offline-Planer (`zerolog.ch/migrate`):** Rein clientseitige Webanwendung (TypeScript + WebAssembly in einem Web Worker) fuer RVTools-XLSX/CSV- und VMX-Import, Validierung, Ziel-Mapping, Kapazitaetspruefung und Plan-Export. Keine Server-Uploads, keine Telemetrie, keine Drittanbieter-CDNs.
-2. **Lokaler Runner (`zerolog-migrate`):** Eigenstaendiger Rust-Dienst und CLI fuer lokale Cold-Migrationen von VMware ESXi/vCenter zu Proxmox VE ohne proprietaeres VDDK, mit SQLite-WAL-Journal, Intent-vor-Mutation, verifiziertem Backup-Pfad, Crash-Reconciliation und phasengebundenem Rollback.
+1. **Offline Planner ([zerolog.ch/migrate](https://zerolog.ch/migrate/)):** Client-side web application (TypeScript + WebAssembly in a Web Worker) for RVTools XLSX/CSV and VMX import, validation, target mapping, N+1 cluster placement, wave planning, and plan export. Zero server uploads, zero telemetry, zero third-party CDNs.
+2. **Local Runner (`zerolog-migrate`):** Standalone Rust service and CLI for local VMware ESXi/vCenter-to-Proxmox VE cold and CBT warm migrations without proprietary VDDK, featuring a SQLite WAL journal, intent-before-mutation state machine, SHA-256 verified backups, crash reconciliation, and phased rollback.
 
-ZeroLog Migrate hat keine Laufzeitabhaengigkeit auf ZeroLog-Server, keine Cloud-Anbindung, keinen Login-Zwang und keine kostenpflichtigen Feature-Gates.
+ZeroLog Migrate has no runtime dependency on ZeroLog servers, no cloud requirement, no account login, and no paid feature gates.
 
-## Projektstatus (Meilensteine M0 bis M6)
+- **Live Offline Planner:** https://zerolog.ch/migrate/
+- **Support Matrix & Known Limits:** [docs/compatibility/SUPPORT-MATRIX.md](docs/compatibility/SUPPORT-MATRIX.md)
+- **License:** [MIT License](LICENSE)
 
-Die folgende Uebersicht dokumentiert den aktuellen Stand ohne unbewiesene Produktionszusagen. Reale isolierte Lab-Abnahmen wurden ueber die Multi-Version-Matrix **VMware ESXi 6.7 U3, 7.0 U3 & 8.0 U3 -> Proxmox VE 7.4, 8.4 & 9.3.1** (BIOS & UEFI, 1- & 2-Disk, `lvmthin`/`raw` & `dir`/`qcow2`, Ticket/CSRF & Least-Privilege API-Token inkl. `SDN.Use`, Backup/Dual-Restore, Phased-Rollback, Live-Runner-API und echter Guest-OS-Boot) sowie fuer den Multi-Stage-Docker-Build bestanden. Phase 3 hat zusaetzlich einen echten 3-Node-PVE-9.3-Cluster mit NFS, ZFS (+ Replikation) und Ceph RBD, PVE-HA mit echtem Node-Ausfall, N+1-Platzierung, Warm-Migration (CBT ohne VDDK) und Windows Server 2022 (UEFI + Secure Boot) im isolierten Lab verifiziert. Echtes vCenter (nur Lab-Mock), ESXi 6.0/6.5/9.0, PVE 6.x und PVE-7/8-HA-Gruppen bleiben explizit `unverified` (siehe [SUPPORT-MATRIX.md](docs/compatibility/SUPPORT-MATRIX.md) und [BLOCKERS.md](docs/development/BLOCKERS.md)).
+## Project Status (Milestones M0 to M6)
 
-| Meilenstein | Umfang | Status | Verifikationsstand |
+Only combinations marked `verified (lab)` in [SUPPORT-MATRIX.md](docs/compatibility/SUPPORT-MATRIX.md) have been tested against live hypervisors. Real isolated lab runs verified the multi-version matrix **VMware ESXi 6.7 U3, 7.0 U3, and 8.0 U3 -> Proxmox VE 7.4, 8.4, and 9.3.1** (BIOS and UEFI, 1- and 2-disk VMs, `lvmthin`/`raw` and `dir`/`qcow2`, Ticket/CSRF and least-privilege API token including `SDN.Use`, backup/dual-restore, phased rollback, live runner API, real guest OS boot, and multi-stage Docker builds).
+
+Milestones M5 and M6 additionally verified a 3-node Proxmox VE 9.3 cluster with NFS, ZFS (+ `pvesr` replication), and Ceph RBD, Proxmox HA with an actual node outage, N+1 placement, CBT warm migration without VDDK (ESXi 8.0.3 -> PVE 9.3), and Windows Server 2022 (UEFI + Secure Boot, both emulated SATA/e1000e fallback and pre-installed VirtIO paths) in the isolated lab. Live vCenter (only lab mock tested), ESXi 6.0/6.5/9.0, PVE 6.x, PVE 7/8 HA groups, and `virt-v2v` remain explicitly `unverified` (see [SUPPORT-MATRIX.md](docs/compatibility/SUPPORT-MATRIX.md) and [BLOCKERS.md](docs/development/BLOCKERS.md)).
+
+| Milestone | Scope | Status | Verification Evidence |
 |---|---|---|---|
-| M0 | Architektur, ADRs, Plan-Schema v1, Threat Model, Live-Spikes | Abgeschlossen | Architektur + reale Multi-Version-Lab-Spikes (ESXi 6.7/7.0/8.0 -> PVE 7.4/8.4/9.3.1) verifiziert |
-| M1 | `migrate-core`, `migrate-wasm`, Offline-Planer, Zero-Upload-Playwright | Abgeschlossen | Unit-, Contract-, Property- und Privacy-E2E-Tests gruen (0 Requests beim Laden, inkl. GitHub-/MIT-Links) |
-| M2 | Lokaler Runner, VMware-SOAP/NFC (6.0–9.0), `qemu-img`, PVE-Import (6.x–9.x) | Verifiziert (isoliertes Lab) | 47/47 Rust-Tests + reale Live-Migrationen ESXi 6.7/7.0/8.0 -> PVE 7.4/8.4/9.3.1 bestanden; NFS/ZFS/Ceph-RBD im Phase-3-Cluster verifiziert; echtes vCenter/PVE-6.x separat `unverified` |
-| M3 | Backup/Restore, Skip-Gate, Crash-Reconciliation, Phased Rollback, Multi-VM-DAG | Verifiziert (isoliertes Lab, Linux) | Fault-Injection/Fake-E2E + reale Lab-Laeufe (Backup-Verify, Dual-Restore, Phased-Rollback, Lock, Powered-on Fail-Safe); ; Windows Server 2022 Pfad 1 in Phase 3 verifiziert, `virt-v2v` `unverified` |
-| M4 | MIT-Lizenz, Docker-Packaging, Runbooks, Security-Hardening, Release-Checkliste | Verifiziert | Security-/CLI-Tests gruen, PVE 8.1+ `SDN.Use`-Preflight, realer Multi-Stage-`docker build` + Non-Root-Smoke-Test bestanden (`B-003` geloest) |
-| M5 | Warm-Migration (CBT + Snapshots, ohne VDDK) | Verifiziert (isoliertes Lab, ESXi 8.0.3 -> PVE 9.3) | Pre-Copy + Online-Deltas + Final-Delta, Klonpfad fuer Standalone-ESXi, automatischer Cold-Fallback; Marker-Nachweis auf dem Ziel. VDDK wird nie gebuendelt; Packer-Appliance weiter offen |
-| M6 | Enterprise-Cluster: N+1-Placement, HA/DRS -> PVE-HA, Wellen/Cutover, Mehrknoten, Shared Storage | Verifiziert (isoliertes Lab) | Siehe [ENTERPRISE-CLUSTER.md](docs/operations/ENTERPRISE-CLUSTER.md); echtes vCenter und PVE-7/8-Gruppen `unverified` |
+| M0 | Architecture, ADRs, plan schema v1, threat model, live spikes | Complete | Architecture plus live multi-version lab spikes (ESXi 6.7/7.0/8.0 -> PVE 7.4/8.4/9.3.1) |
+| M1 | `migrate-core`, `migrate-wasm`, offline planner, zero-upload Playwright suite | Complete | Unit, contract, property, and privacy E2E tests passing (0 outbound requests on load) |
+| M2 | Local runner, VMware SOAP/NFC (6.0-9.0), `qemu-img`, PVE import (6.x-9.x) | Verified (isolated lab) | Rust workspace suite plus live migrations ESXi 6.7/7.0/8.0 -> PVE 7.4/8.4/9.3.1; NFS/ZFS/Ceph RBD verified in 3-node cluster; real vCenter/PVE 6.x `unverified` |
+| M3 | Backup/restore, skip-gate, crash reconciliation, phased rollback, multi-VM DAG | Verified (isolated lab) | Fault-injection/fake E2E plus live lab runs (SHA-256 backup verify, dual-restore, phased rollback, per-VM lock, powered-on fail-safe); Windows Server 2022 emulated fallback and pre-installed VirtIO paths verified, `virt-v2v` `unverified` |
+| M4 | MIT license, Docker packaging, runbooks, security hardening, release checklist | Verified | Security/CLI tests passing, PVE 8.1+ `SDN.Use` preflight, multi-stage `docker build` + non-root smoke test verified |
+| M5 | Warm migration (CBT + snapshots, no VDDK) | Verified (isolated lab, ESXi 8.0.3 -> PVE 9.3) | Pre-copy, online deltas, final delta, standalone ESXi clone path, automatic cold fallback; VDDK is never bundled; Packer appliance still open |
+| M6 | Enterprise cluster: N+1 placement, HA/DRS -> PVE HA, waves/cutover, multi-node, shared storage | Verified (isolated lab) | See [ENTERPRISE-CLUSTER.md](docs/operations/ENTERPRISE-CLUSTER.md); real vCenter and PVE 7/8 HA groups remain `unverified` |
 
-**Wichtiger Hinweis:** Nur explizit als `verified (lab)` markierte Kombinationen in [SUPPORT-MATRIX.md](docs/compatibility/SUPPORT-MATRIX.md) wurden live gegen echte Hypervisoren geprueft; alle uebrigen Eintraege sind als `unverified` gekennzeichnet und erfordern vor dem Produktiveinsatz eigene Lab-Tests.
+**Important:** Run your own isolated lab validation before migrating production workloads, especially for any combination listed as `unverified`.
 
-## Architektur im Ueberblick
+## Architecture Overview
 
 ```text
 zerolog-migrate/
   crates/
-    migrate-core/     # Deterministischer Kern (Schema, Parser, Mapping, Validator, Generatoren; WASM-faehig)
-    migrate-wasm/     # wasm-bindgen-Adapter fuer den Browser Web Worker
-    migrate-runner/   # Lokaler Runner (Axum, SQLite WAL, Provider, Transport, Konvertierung, Backup, Orchestrator)
-    migrate-cli/      # Binary `zerolog-migrate` (CLI + Runner-Start)
-  schemas/            # Kanonisches JSON-Schema (migration-plan.v1.schema.json)
-  web/                # Offline-Planer und Runner-UI (Vite/TypeScript)
-  docker/             # Multi-Stage Dockerfile und unprivilegierte Compose-Vorlage
-  appliance/          # Abgrenzung und Anforderungen fuer zukuenftige M5-Appliance
-  tests/              # Fixtures, Contract-, Integration-, Fault-, E2E- und geschuetzte Lab-Tests
-  docs/               # ADRs, Architektur, Kompatibilitaet, Sicherheit, Betrieb, Tests
+    migrate-core/     # Deterministic core (schema, parsers, mapping, placement, validator; WASM-ready)
+    migrate-wasm/     # wasm-bindgen adapter for the browser Web Worker
+    migrate-runner/   # Local runner (Axum, SQLite WAL, VMware/PVE providers, transport, backup, orchestrator)
+    migrate-cli/      # CLI and runner binary (`zerolog-migrate`)
+  schemas/            # Canonical JSON schema (`migration-plan.v1.schema.json`)
+  web/                # Offline planner and runner UI (Vite/TypeScript)
+  docker/             # Multi-stage Dockerfile and unprivileged Compose template
+  appliance/          # Scope and requirements for future M5 appliance
+  tests/              # Fixtures, contract, integration, fault, E2E, and gated lab tests
+  docs/               # ADRs, architecture, compatibility, security, operations, testing
 ```
 
-Kernprinzipien:
-- **Getrennte Provider-Traits:** `SourceInventory`, `SourceControl`, `SourceExport`, `TargetInventory`, `TargetProvisioning`, `BackupBackend` und `Converter` (ADR-0001). Die Quell-Schnittstellen enthalten kein `delete`, kein `unregister` und kein Disk-Entfernen.
-- **Kein stiller Root-SSH-Fallback:** Ziel-Importe erfolgen ueber die Proxmox-VE-API oder explizit konfigurierte, dokumentierte Staging-Pfade.
-- **Sichere Defaults:** Bindung ausserhalb von Docker auf `127.0.0.1:8080`, Bootstrap-Token ueber `0600`-Datei, Session-Cookie (`HttpOnly`, `SameSite=Strict`) mit CSRF-Header, Host- und Origin-Pruefung gegen DNS-Rebinding, validiertes `rustls`-TLS (selbstsignierte Zertifikate nur per SHA-256-Fingerprint-Pinning).
-- **Keine Secrets im Plan:** Zugangsdaten werden ausschliesslich im Prozess-RAM (`Zeroize`) gehalten oder optional mit AES-256-GCM/Argon2id verschluesselt.
+Design guarantees:
 
-Details siehe [docs/architecture/OVERVIEW.md](docs/architecture/OVERVIEW.md) und [docs/architecture/DATA-PATH.md](docs/architecture/DATA-PATH.md).
+- Separated provider traits (`SourceInventory`, `SourceControl`, `SourceExport`, `TargetInventory`, `TargetProvisioning`, `BackupBackend`, `Converter`; ADR-0001). Source interfaces expose no VM delete, unregister, or disk-removal operations (cutover power-off and warm-migration snapshot lifecycle operations are scoped explicitly under `SourceControl`).
+- No silent root SSH fallback. Target imports use the Proxmox VE API or explicitly configured, documented staging paths.
+- Hardened defaults: binds to `127.0.0.1:8080` outside Docker, `0600` bootstrap token file, `HttpOnly`/`SameSite=Strict` session cookies with CSRF header, Host/Origin checks against DNS rebinding, and `rustls` TLS validation (self-signed certificates require explicit SHA-256 fingerprint pinning).
+- No secrets in migration plans. Credentials stay in process RAM (`Zeroize`) or optional AES-256-GCM/Argon2id encrypted credential files.
 
-## Build und Tests
+See [docs/architecture/OVERVIEW.md](docs/architecture/OVERVIEW.md) and [docs/architecture/DATA-PATH.md](docs/architecture/DATA-PATH.md) for full details.
 
-Voraussetzungen fuer lokale Entwicklung (Linux x86_64):
-- Rust-Toolchain (`rust-version = "1.82"` oder neuer)
-- `qemu-utils` (`qemu-img`) fuer lokale Konvertierungs- und Integrationstests
-- `wasm-pack` fuer den WASM-Build
-- Node.js 24 LTS und `npm` fuer das Web-Frontend und Playwright-E2E-Tests
+## Build and Test
 
-### Rust-Workspace testen und bauen
+Local development prerequisites (Linux x86_64):
+
+- Rust toolchain (`rust-version = "1.82"` or newer)
+- `qemu-utils` (`qemu-img`) for local conversion and integration tests
+- `wasm-pack` for building the WebAssembly module
+- Node.js 24 LTS and `npm` for the web frontend and Playwright E2E tests
+
+### Rust Workspace
 
 ```bash
-# Alle Unit-, Contract-, Integration- und Security-Tests ausfuehren
+# Run unit, contract, integration, and security tests
 cargo test --workspace
 
-# Formatierung und Lints pruefen
+# Check formatting and clippy lints
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 
-# Release-Binary bauen (erzeugt target/release/zerolog-migrate)
+# Build the release binary (target/release/zerolog-migrate)
 cargo build --release -p migrate-cli
 ```
 
-### WASM und Web-Frontend bauen
+### WebAssembly Module and Web Frontend
 
 ```bash
-# WASM-Modul fuer den Browser Web Worker bauen
+# Build the WASM module for the browser Web Worker
 wasm-pack build crates/migrate-wasm --target web --out-dir ../../web/src/wasm-pkg
 
-# Web-Frontend installieren, bauen und testen
+# Install dependencies, build offline and runner bundles, and run web tests
 cd web
 npm ci
 npm run build:offline
@@ -84,65 +92,80 @@ npm run build:runner
 npm test
 ```
 
-### Geschuetzter Lab-Akzeptanztest (nur mit expliziter Freigabe)
+### Gated Lab Acceptance Tests
 
-Reale Tests gegen eine isolierte ESXi/vCenter- und Proxmox-VE-Testumgebung laufen ausschliesslich ueber [tests/lab/run-lab-acceptance.sh](tests/lab/run-lab-acceptance.sh) mit expliziter Freigabe-Variable, Storage-Allowlist und Storage-Denylist (inkl. Mountpoint- und `realpath`-Pruefung vor jedem Schreibzugriff).
+Live tests against isolated ESXi/vCenter and Proxmox VE hardware run exclusively via [tests/lab/run-lab-acceptance.sh](tests/lab/run-lab-acceptance.sh) with explicit opt-in variables, storage allowlists, and storage denylists (including mountpoint and `realpath` verification before any write).
 
-## Docker-Betrieb (lokaler Runner)
+## Docker Usage (Local Runner)
 
-Standardaufruf fuer den unprivilegierten lokalen Runner mit Bindung auf Loopback (`127.0.0.1:8080`):
+Build the unprivileged multi-stage image locally from source (no pre-built image is currently published to a public container registry) and run it bound strictly to host loopback (`127.0.0.1:8080`):
 
 ```bash
+docker build -f docker/Dockerfile -t zerolog-migrate-runner:local .
+
 docker run --rm \
   -p 127.0.0.1:8080:8080 \
   -v migrate-data:/data \
-  zerolog/migrate-runner:<version>
+  zerolog-migrate-runner:local
 ```
 
-Fuer Migrationen mit lokalem Staging- und Backup-Speicher sowie gehaerteten Container-Flags (`--read-only`, `--cap-drop=ALL`, `no-new-privileges`) siehe [docker/docker-compose.example.yml](docker/docker-compose.example.yml) und [docs/operations/INSTALL.md](docs/operations/INSTALL.md).
+For staging/backup volume mounts and hardened container flags (`--read-only`, `--cap-drop=ALL`, `no-new-privileges`), see [docker/docker-compose.example.yml](docker/docker-compose.example.yml) and [docs/operations/INSTALL.md](docs/operations/INSTALL.md).
 
-Hinweise zum Container:
-- Im Container bindet der Dienst auf `0.0.0.0:8080`; auf dem Host darf im Standardbetrieb ausschliesslich `127.0.0.1:8080:8080` veroeffentlicht werden.
-- Der Container laeuft als Non-Root-Benutzer `migrate` (UID `10001`), ohne `--privileged` und ohne gebuendeltes VDDK.
-- Der reproduzierbare Multi-Stage-Build (`docker/Dockerfile`) inkl. Non-Root-Container-Smoke-Test ist verifiziert (`B-003` geloest in [BLOCKERS.md](docs/development/BLOCKERS.md)).
+Container notes:
 
-## Lizenz
+- Inside the container, the runner listens on `0.0.0.0:8080`; on the host, publish only `127.0.0.1:8080:8080` by default.
+- Runs as non-root user `migrate` (UID `10001`), without `--privileged` and without bundled VDDK libraries.
+- The reproducible multi-stage Docker build (`docker/Dockerfile`) and non-root smoke test are verified.
 
-ZeroLog Migrate steht unter der **MIT-Lizenz** (siehe [LICENSE](LICENSE)).
+## Documentation
 
-Quellcode-Repository: [https://github.com/ZerologCH/zerolog-migrate](https://github.com/ZerologCH/zerolog-migrate)
+Note: Detailed design documents under `docs/` are currently authored in German and serve as the canonical technical specifications.
 
-Hinweise zu Drittkomponenten, SBOM-Erzeugung, VirtIO/VDDK-Grenzen und dem Schwachstellenprozess finden sich in [docs/security/LICENSE-AND-SBOM.md](docs/security/LICENSE-AND-SBOM.md).
+### Architecture and Decisions
+- [Architecture Overview](docs/architecture/OVERVIEW.md)
+- [Cold Migration Data Path and State Machine](docs/architecture/DATA-PATH.md)
+- [ADR-0001: Workspace Structure, Type Contracts, and Provider Interfaces](docs/adr/ADR-0001-workspace-and-contracts.md)
+- [ADR-0002: Cold Migration Transport, Export, and Import Strategy](docs/adr/ADR-0002-cold-migration-transport.md)
+- [ADR-0003: State Machine, SQLite Journal, and Reconciliation](docs/adr/ADR-0003-state-machine-and-sqlite.md)
+- [ADR-0004: Security, Authentication, and Data Protection Model](docs/adr/ADR-0004-security-and-auth-model.md)
+- [Canonical Plan Schema v1](schemas/migration-plan.v1.schema.json)
 
-## Dokumentation
-
-### Architektur und Entscheidungen
-- [Architektur-Ueberblick](docs/architecture/OVERVIEW.md)
-- [Cold-Migration-Datenpfad und Zustandsmaschine](docs/architecture/DATA-PATH.md)
-- [ADR-0001: Workspace-Struktur, Typvertraege und Provider-Schnittstellen](docs/adr/ADR-0001-workspace-and-contracts.md)
-- [ADR-0002: Cold-Migration Datenpfad, Export- und Import-Strategie](docs/adr/ADR-0002-cold-migration-transport.md)
-- [ADR-0003: Zustandsmaschine, Persistenzjournal (SQLite) und Reconciliation](docs/adr/ADR-0003-state-machine-and-sqlite.md)
-- [ADR-0004: Sicherheits-, Authentifizierungs- und Datenschutzmodell](docs/adr/ADR-0004-security-and-auth-model.md)
-- [Kanonisches Plan-Schema v1](schemas/migration-plan.v1.schema.json)
-
-### Kompatibilitaet und Sicherheit
-- [Kompatibilitaetsmatrix (Kandidaten und Verifikationsstatus)](docs/compatibility/SUPPORT-MATRIX.md)
+### Compatibility and Security
+- [Support Matrix (Verified vs. Unverified Targets)](docs/compatibility/SUPPORT-MATRIX.md)
 - [Threat Model](docs/security/THREAT-MODEL.md)
-- [Minimale Berechtigungen (VMware, Proxmox VE, Firewall)](docs/security/MINIMAL-PERMISSIONS.md)
-- [Lizenz, Drittkomponenten und SBOM](docs/security/LICENSE-AND-SBOM.md)
+- [Minimal Permissions (VMware, Proxmox VE, Firewall)](docs/security/MINIMAL-PERMISSIONS.md)
+- [License, Third-Party Dependencies, and SBOM](docs/security/LICENSE-AND-SBOM.md)
+- [Security Policy](SECURITY.md)
 
-### Betrieb und Tests
-- [Installations- und Betriebsleitfaden](docs/operations/INSTALL.md)
-- [Backup- und Restore-Runbook](docs/operations/BACKUP-RESTORE-RUNBOOK.md)
-- [Crash-Recovery- und Rollback-Runbook](docs/operations/RECOVERY-ROLLBACK-RUNBOOK.md)
-- [Release-Checkliste](docs/operations/RELEASE-CHECKLIST.md)
-- [Enterprise-Cluster: Placement, HA/DRS, Wellen, Warm-Migration](docs/operations/ENTERPRISE-CLUSTER.md)
-- [vCenter-Lab-Mock](tests/lab/vcenter-mock/README.md)
-- [Teststrategie und Performance-Baseline-Vorlage](docs/testing/TEST-STRATEGY.md)
-- [Appliance-Abgrenzung (M5)](appliance/README.md)
+### Operations and Testing
+- [Installation and Operations Guide](docs/operations/INSTALL.md)
+- [Backup and Restore Runbook](docs/operations/BACKUP-RESTORE-RUNBOOK.md)
+- [Crash Recovery and Rollback Runbook](docs/operations/RECOVERY-ROLLBACK-RUNBOOK.md)
+- [Enterprise Cluster: N+1 Placement, HA/DRS, Waves, Warm Migration](docs/operations/ENTERPRISE-CLUSTER.md)
+- [Release Checklist](docs/operations/RELEASE-CHECKLIST.md)
+- [vCenter Lab Mock](tests/lab/vcenter-mock/README.md)
+- [Test Strategy and Performance Baseline Template](docs/testing/TEST-STRATEGY.md)
+- [Appliance Boundary (M5)](appliance/README.md)
 
-### Entwicklungsstand
-- [Entwicklungsstatus](docs/development/STATUS.md)
-- [Architektur- und Produktentscheidungen](docs/development/DECISIONS.md)
-- [Blocker und externe Abhaengigkeiten](docs/development/BLOCKERS.md)
-- [Test- und Verifikationsmatrix](docs/development/TEST-MATRIX.md)
+### Development Status
+- [Development Status](docs/development/STATUS.md)
+- [Architecture and Product Decisions](docs/development/DECISIONS.md)
+- [Blockers and External Dependencies](docs/development/BLOCKERS.md)
+- [Test and Verification Matrix](docs/development/TEST-MATRIX.md)
+
+## License and Contributing
+
+- **License:** [MIT License](LICENSE)
+- **Changelog:** [CHANGELOG.md](CHANGELOG.md)
+- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md)
+
+## Related ZeroLog Projects
+
+ZeroLog Migrate is part of [ZeroLog Public Good](https://zerolog.ch/public-good). Related public repositories from [ZerologCH](https://github.com/ZerologCH):
+
+- [monitoring-converter](https://github.com/ZerologCH/monitoring-converter) (MIT) - Local-first Rust/WASM monitoring and alerting converter across 11 platforms (PRTG, Zabbix, Prometheus, Alertmanager, Checkmk, Nagios, Icinga 2, Grafana Alerting, LibreNMS, SolarWinds Orion, Datadog Monitors).
+- [proxy-converter](https://github.com/ZerologCH/proxy-converter) (MIT) - Local-first Rust/WASM reverse proxy and Kubernetes Ingress/Gateway API converter across 12 platforms.
+- [pipeline-converter](https://github.com/ZerologCH/pipeline-converter) (MIT) - Local-first Rust/WASM CI/CD pipeline converter across 12 platforms with SARIF and DAG audit.
+- [policy-converter](https://github.com/ZerologCH/policy-converter) (MIT) - Local-first Rust/WASM Windows GPO to Microsoft Intune and PowerShell DSC converter.
+- [zal](https://github.com/ZerologCH/zal) (BSL 1.1 source-available, converts to Apache 2.0 after 4 years) - Statically typed agent workflow language, IR, VM, and Cranelift backend with capabilities and budgets.
+- [native-music-player](https://github.com/ZerologCH/native-music-player) (MIT) - Native Rust music player for Windows, Linux, and Android 16 without Electron.
